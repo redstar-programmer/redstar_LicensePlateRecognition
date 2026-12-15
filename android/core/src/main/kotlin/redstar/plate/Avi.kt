@@ -1,0 +1,195 @@
+package redstar.plate
+
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+// channels.py 대응: 블랙박스 다채널 AVI를 직접 읽고(채널별 H.264 조각), 구간을 원본 그대로 잘라 쓴다.
+
+const val KEYFRAME = 0x10
+
+class Unsupported(message: String) : Exception(message)
+
+/** 임의 위치 읽기가 되는 파일 (안드로이드는 FileChannel, PC는 RandomAccessFile). */
+interface ByteSource {
+    val size: Long
+    fun read(pos: Long, n: Int): ByteArray
+}
+
+class Chunk(val fourcc: String, val flags: Int, val pos: Long, val size: Int)
+
+class AviStream(val raw: ByteArray, val type: String, val scale: Int, val rate: Int, val strf: ByteArray) {
+    val width get() = if (strf.size >= 12) le(strf, 4) else 0
+    val height get() = if (strf.size >= 12) Math.abs(le(strf, 8)) else 0
+    val handler get() = if (strf.size >= 20) String(strf, 16, 4, Charsets.ISO_8859_1) else ""
+}
+
+private fun le(b: ByteArray, at: Int): Int = ByteBuffer.wrap(b, at, 4).order(ByteOrder.LITTLE_ENDIAN).int
+private fun fourcc(b: ByteArray, at: Int) = String(b, at, 4, Charsets.ISO_8859_1)
+
+class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStream>, val entries: List<Chunk>) {
+    /** 스트림 번호 → 조각들(파일 순서) */
+    val byStream: Map<Int, List<Chunk>> = entries.filter { it.fourcc.take(2).all(Char::isDigit) }.groupBy { it.fourcc.take(2).toInt() }
+
+    val videoStreams: List<Int> get() = streams.indices.filter { streams[it].type == "vids" && byStream[it]?.isNotEmpty() == true }
+
+    fun fps(stream: Int): Double = streams[stream].rate.toDouble() / streams[stream].scale
+
+    /** 조각 내용(헤더 8바이트 제외) */
+    fun data(c: Chunk): ByteArray = source.read(c.pos + 8, c.size)
+
+    companion object {
+        private fun chunks(src: ByteSource, start: Long, end: Long): Sequence<Triple<String, Long, Int>> = sequence {
+            var pos = start
+            while (pos + 8 <= end) {
+                val h = src.read(pos, 8)
+                val n = le(h, 4)
+                yield(Triple(fourcc(h, 0), pos, n))
+                pos += 8L + (n.toLong() and 0xffffffffL) + (n and 1)
+            }
+        }
+
+        fun parse(src: ByteSource): Avi {
+            if (src.size < 12) throw Unsupported("AVI 파일이 아닙니다")
+            val head = src.read(0, 12)
+            if (fourcc(head, 0) != "RIFF" || fourcc(head, 8) != "AVI ") throw Unsupported("AVI 파일이 아닙니다")
+            val size = src.size
+            var hdrl: Pair<Long, Int>? = null
+            var movi: Pair<Long, Int>? = null
+            var idx1: Pair<Long, Int>? = null
+            for ((cc, pos, n) in chunks(src, 12, size)) {
+                if (cc == "LIST") {
+                    when (fourcc(src.read(pos + 8, 4), 0)) {
+                        "hdrl" -> hdrl = pos to n
+                        "movi" -> movi = pos to n
+                    }
+                } else if (cc == "idx1") idx1 = pos to n
+            }
+            val riffEnd = minOf(size, 8 + (le(head, 4).toLong() and 0xffffffffL) + 1)
+            if (riffEnd < size - 1) throw Unsupported("여러 RIFF로 된 대용량(OpenDML) AVI는 지원하지 않습니다")
+            if (hdrl == null || movi == null) throw Unsupported("AVI 헤더가 없습니다")
+            var avih: ByteArray? = null
+            val streams = ArrayList<AviStream>()
+            for ((cc, pos, n) in chunks(src, hdrl.first + 12, hdrl.first + 8 + hdrl.second)) {
+                val data = src.read(pos + 8, n)
+                if (cc == "avih") avih = data
+                else if (cc == "LIST" && fourcc(data, 0) == "strl") {
+                    val parts = HashMap<String, ByteArray>()
+                    for ((c2, p, m) in chunks(src, pos + 12, pos + 8 + n)) parts[c2] = src.read(p + 8, m)
+                    if ("indx" in parts) throw Unsupported("OpenDML 색인 AVI는 지원하지 않습니다")
+                    val strh = parts["strh"] ?: ByteArray(0)
+                    streams.add(AviStream(data, if (strh.size >= 4) fourcc(strh, 0) else "",
+                        (if (strh.size >= 24) le(strh, 20) else 0).takeIf { it != 0 } ?: 1,
+                        (if (strh.size >= 28) le(strh, 24) else 0).takeIf { it != 0 } ?: 1,
+                        parts["strf"] ?: ByteArray(0)))
+                }
+            }
+            if (avih == null) throw Unsupported("avih 헤더가 없습니다")
+            val base = movi.first + 8  // 'movi' 글자 위치: idx1 위치는 여기 기준
+            val entries = ArrayList<Chunk>()
+            if (idx1 != null) {
+                val raw = src.read(idx1.first + 8, idx1.second)
+                val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                val rows = (0 until raw.size / 16).map { i ->
+                    Chunk(fourcc(raw, i * 16), bb.getInt(i * 16 + 4), bb.getInt(i * 16 + 8).toLong() and 0xffffffffL, bb.getInt(i * 16 + 12))
+                }
+                if (rows.isNotEmpty()) {
+                    val relative = fourcc(src.read(base + rows[0].pos, 4), 0) == rows[0].fourcc
+                    for (r in rows) entries.add(Chunk(r.fourcc, r.flags, if (relative) r.pos + base else r.pos, r.size))
+                }
+            } else {
+                // 색인이 없으면 movi를 훑는다(모두 키프레임으로 간주)
+                for ((cc, pos, n) in chunks(src, movi.first + 12, movi.first + 8 + movi.second)) {
+                    if (cc != "LIST") entries.add(Chunk(cc, KEYFRAME, pos, n))
+                }
+            }
+            return Avi(src, avih, streams, entries)
+        }
+    }
+
+    /** 채널 이름들: [(스트림 번호, "채널 1  (2560x1440)")] */
+    fun describe(): List<Pair<Int, String>> = videoStreams.mapIndexed { k, i ->
+        val s = streams[i]
+        i to ("채널 ${k + 1}" + if (s.width > 0) "  (${s.width}x${s.height})" else "")
+    }
+
+    /** [start, end]초 구간에 드는 조각. 영상은 시작 직전 키프레임부터. */
+    private fun select(keep: List<Int>, start: Double?, end: Double?): Map<Int, Map<Long, Pair<Int, Int>>> {
+        val chosen = LinkedHashMap<Int, Map<Long, Pair<Int, Int>>>()
+        for (i in keep) {
+            val s = streams[i]
+            val rows = byStream[i] ?: emptyList()
+            val per = s.scale.toDouble() / s.rate
+            var lo = 0
+            var hi = rows.size - 1
+            if (start != null) {
+                var first = minOf(rows.size - 1, maxOf(0, (start / per + 1e-6).toInt()))
+                if (s.type == "vids") while (first > 0 && rows[first].flags and KEYFRAME == 0) first--
+                lo = first
+            }
+            if (end != null) hi = minOf(rows.size - 1, (end / per + 1e-6).toInt())
+            val m = LinkedHashMap<Long, Pair<Int, Int>>()
+            for (j in lo..hi) m[rows[j].pos] = rows[j].flags to (j - lo)
+            chosen[i] = m
+        }
+        return chosen
+    }
+
+    /** keep 스트림만, [start, end]초 구간을 재압축 없이 AVI로 쓴다. 쓴 바이트 수를 돌려준다. */
+    fun write(out: OutputStream, keep: List<Int>, start: Double? = null, end: Double? = null, progress: Progress = {}): Long {
+        val chosen = select(keep, start, end)
+        if (chosen.values.all { it.isEmpty() }) throw IllegalArgumentException("저장할 프레임이 없습니다")
+        val newId = keep.withIndex().associate { (k, i) -> i to k }
+        val order = entries.filter { c ->
+            c.fourcc.take(2).all(Char::isDigit) && chosen[c.fourcc.take(2).toInt()]?.containsKey(c.pos) == true
+        }.sortedBy { it.pos }
+        val head = avih.copyOf()
+        val hb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+        val firstVideo = keep.firstOrNull { streams[it].type == "vids" } ?: keep[0]
+        hb.putInt(16, chosen[firstVideo]!!.size)  // dwTotalFrames
+        hb.putInt(24, keep.size)  // dwStreams
+        val fv = streams[firstVideo]
+        if (fv.type == "vids" && fv.strf.size >= 12 && head.size >= 40) {
+            hb.putInt(32, fv.width); hb.putInt(36, fv.height)
+        }
+        val hdrl = java.io.ByteArrayOutputStream()
+        fun put(o: OutputStream, cc: String, n: Int) {
+            o.write(cc.toByteArray(Charsets.ISO_8859_1))
+            o.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(n).array())
+        }
+        put(hdrl, "avih", head.size); hdrl.write(head)
+        for (i in keep) {
+            val raw = streams[i].raw.copyOf()
+            val rb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            var p = 4
+            while (p + 8 <= raw.size) {
+                val cc = fourcc(raw, p)
+                val m = rb.getInt(p + 4)
+                if (cc == "strh" && m >= 36) rb.putInt(p + 8 + 32, chosen[i]!!.size)  // dwLength
+                p += 8 + m + (m and 1)
+            }
+            put(hdrl, "LIST", raw.size); hdrl.write(raw)
+        }
+        val hdrlBytes = hdrl.toByteArray()
+        // 크기를 먼저 계산해 앞에서부터 한 번에 쓴다(되돌아가 고쳐 쓰지 않음).
+        val moviPayload = 4L + order.sumOf { 8L + it.size + (it.size and 1) }
+        val total = 4L + (8 + 4 + hdrlBytes.size) + (8 + moviPayload) + (8 + 16L * order.size)
+        put(out, "RIFF", total.toInt()); out.write("AVI ".toByteArray())
+        put(out, "LIST", hdrlBytes.size + 4); out.write("hdrl".toByteArray()); out.write(hdrlBytes)
+        put(out, "LIST", moviPayload.toInt()); out.write("movi".toByteArray())
+        val index = ByteBuffer.allocate(16 * order.size).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 4L
+        for ((k, c) in order.withIndex()) {
+            val i = c.fourcc.take(2).toInt()
+            val cc = "%02d".format(newId[i]) + c.fourcc.substring(2)
+            index.put(cc.toByteArray(Charsets.ISO_8859_1)).putInt(chosen[i]!![c.pos]!!.first).putInt(offset.toInt()).putInt(c.size)
+            put(out, cc, c.size)
+            out.write(data(c))
+            if (c.size and 1 == 1) out.write(0)
+            offset += 8 + c.size + (c.size and 1)
+            if (k % 200 == 0) progress("구간 저장 중   ${k + 1} / ${order.size}")
+        }
+        put(out, "idx1", 16 * order.size); out.write(index.array())
+        return 8 + total
+    }
+}

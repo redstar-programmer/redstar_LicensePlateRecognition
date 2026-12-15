@@ -4,7 +4,7 @@
 
 블랙박스 영상에서 한국 번호판을 찾아 여러 프레임을 추적·합성해 판독하는 로컬 Windows 앱입니다. 인터넷과 API 키 없이 동작합니다.
 
-- 버전: **0.1.0** (`version.py`, 변경 내역은 [CHANGELOG.md](CHANGELOG.md))
+- 버전: **0.2.0** (`version.py`, 변경 내역은 [CHANGELOG.md](CHANGELOG.md))
 - 라이선스: [MIT](LICENSE). 포함된 모델 가중치의 라이선스는 각각 `models/LICENSE`(VRPDetectorKOR, MIT), `models/RapidOCR-LICENSE`(RapidOCR, Apache-2.0)를 따릅니다.
 
 Windows에서 start.bat을 더블클릭합니다. 영상을 연 뒤 상단 버튼으로 인식합니다. 영상을 열기만 해서는 인식하지 않습니다.
@@ -24,6 +24,16 @@ Windows에서 start.bat을 더블클릭합니다. 영상을 연 뒤 상단 버�
 현재 PC는 필요한 패키지와 한국어 모델이 설치되어 있습니다. 다른 PC에서는 Tk 포함 Python 3.14와 함께 `python -m pip install -r requirements.txt`를 실행하세요. models 폴더의 ONNX 파일 4개를 함께 복사하세요. 앱은 모델을 자동 다운로드하지 않습니다. 로컬 분석에는 인터넷과 API 키가 필요하지 않습니다.
 
 필요한 모델은 `korean_PP-OCRv5_rec_mobile.onnx`, `PP-OCRv6_rec_small.onnx`, `yolov8n_plate_detect.onnx`, `yolov8m_number_detect.onnx` 4개입니다. 선택 사항으로 `plate_rec.onnx`(training/에서 AI Hub 데이터로 학습한 보조 모델)를 넣으면 결과의 ?만 엄격한 조건(프레임 3장 이상, 80% 이상 일치, 확정 글자와 모순 없음)으로 채우고, 확정 글자와 다르게 읽으면 "보조 모델 … (원본 확인)"으로 알립니다. 확정 글자는 바꾸지 않으며, 파일이 없으면 이 단계를 건너뜁니다. 모델 가중치, 영상, results 폴더는 git에 포함하지 않습니다. `experiments/vehicle/`은 앱에서 사용하지 않는 차량 외형 인식 실험이며 `models/vehicles/`, `.vehicle_build/`와 함께 배포에서 제외해도 됩니다.
+
+## 안드로이드 앱
+
+`android/`는 같은 인식 엔진을 Kotlin으로 옮긴 안드로이드 앱입니다(Android 8.0 이상, arm64 휴대폰). 같은 ONNX 모델을 APK 안에 넣어 휴대폰에서 인터넷 없이 동작합니다. 기능은 PC판과 같습니다: 번호판 식별(스캔 목록·일치율), 개별 번호판 상세 식별(번호판 박스 탭, 번호판 근처 탭으로 자동 검출, 길게 누른 채 끌어 직접 지정), 분석 결과·자리별 근거, 채널 전환, 구간 지정·구간 저장(AVI는 모든 채널 원본 그대로). 두 손가락 확대, 확대 중 끌어 이동, 두 번 탭 확대가 됩니다. 파일 앱이나 갤러리의 "공유/연결 프로그램"으로 영상을 바로 열 수도 있습니다.
+
+- 영상 디코딩은 휴대폰 하드웨어 디코더(H.264/H.265)를 쓰고, 회색조 변환은 PC판(FFmpeg)과 화소 단위로 같게 맞췄습니다. 다채널 AVI는 `channels.py`를 옮긴 코드로 트랙을 직접 읽습니다.
+- 인식 중에는 알림이 뜨고 화면을 꺼도 계속합니다. 30초 2560x1440 영상·번호판 6개 기준 약 4분(Snapdragon 8 계열)으로 PC보다 느립니다.
+- 회귀 사례 13개에서 x86_64 에뮬레이터는 PC판과 결과·일치율이 모두 같았고, 실제 arm64 휴대폰은 11개가 같고 2개는 한 자리를 더 `?`로 보류했습니다(다른 글자로 읽은 경우는 없음). CPU 부동소수점 차이 때문입니다.
+
+빌드: JDK 17과 Android SDK(platform 35)가 필요하고, 저장소의 `models/`에 모델 5개(`plate_rec.onnx` 포함)가 있어야 합니다. `android/local.properties`에 `sdk.dir`를 적고 `android`에서 `gradlew :app:assembleRelease`를 실행하면 `app/build/outputs/apk/release/`에 APK가 생깁니다. 서명은 `android/keystore.properties`(storeFile, storePassword, keyAlias, keyPassword)가 있을 때만 하며, 키와 이 파일은 git에 넣지 않습니다. 디버그 빌드에는 에뮬레이터용 x86_64와 점검 서비스(`SelfTestService`)가 더 들어갑니다. `gradlew :core:desktopCheck --args="cases <tsv>"`로 PC에서 엔진만 돌려 볼 수 있습니다.
 
 ## 판독 근거 PNG 저장
 
