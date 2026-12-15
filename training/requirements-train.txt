@@ -1,0 +1,9 @@
+# 학습 전용 가상환경 (.train_env). 앱 실행에는 필요 없음.
+# python -m venv .train_env
+# .train_env\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+# .train_env\Scripts\python -m pip install -r training/requirements-train.txt
+numpy
+opencv-python-headless
+pillow
+onnx
+onnxruntime

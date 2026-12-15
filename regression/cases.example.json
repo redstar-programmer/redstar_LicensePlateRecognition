@@ -1,0 +1,13 @@
+{
+  "_comment": "이 파일을 cases.json으로 복사해 자신의 영상과 정답으로 채우세요. cases.json과 baseline.json은 실제 차량 번호가 들어가므로 git에 올리지 않습니다(.gitignore). expected의 ?는 채점하지 않는 자리, null은 정답 미입력입니다. box는 [왼쪽, 위, 너비, 높이] 화소, frame은 0부터 셉니다.",
+  "cases": [
+    {"name": "A1", "video": "my_dashcam.avi", "frame": 450, "box": [1273, 945, 125, 35], "radius": 30,
+     "expected": "12가3456", "confirmed": false, "note": "번호판만 좁게 선택"},
+    {"name": "A2", "video": "my_dashcam.avi", "frame": 450, "box": [1251, 940, 153, 45], "radius": 30,
+     "expected": "12가3456", "confirmed": false, "note": "같은 번호판, 여백 넓게"},
+    {"name": "B1", "video": "my_dashcam.avi", "frame": 380, "box": [937, 907, 131, 39], "radius": 30,
+     "expected": "34?5678", "confirmed": false, "note": "앞 2자리 번호판. 한글을 알아볼 수 없어 채점 제외"},
+    {"name": "C1", "video": "my_dashcam.avi", "frame": 320, "box": [583, 936, 115, 45], "radius": 30,
+     "expected": null, "confirmed": false, "note": "정답 미입력: 결과만 기록"}
+  ]
+}
