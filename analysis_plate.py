@@ -202,7 +202,8 @@ def new_folder(root=None):
 def analyze(path,start,box,n,progress=print,root=None,view=None,source=None):
     rows=track(path,start,box,n,progress,view)
     dest=new_folder(root)
-    data=dict(source=str(source or path),start=start,box=box,radius=n,frames=[])
+    from version import __version__
+    data=dict(version=__version__,source=str(source or path),start=start,box=box,radius=n,frames=[])
     images=[]
     for i,b,score,a in rows:
         save(dest/f'{i}.png',a)

@@ -11,11 +11,18 @@ from PIL import Image, ImageTk
 from analysis_plate import analyze, cv, Path
 import scan
 import channels
+from version import __version__
 
 class App:
     def __init__(self,root):
         self.root=root
-        root.title('번호판 분석  |  로컬 영상 분석')
+        root.title(f'번호판 분석 v{__version__}  |  로컬 영상 분석')
+        icon=Path(__file__).parent/'assets'
+        try:
+            root.iconbitmap(default=str(icon/'icon.ico'))  # 작업 표시줄·창 (Windows)
+            self.icon=tk.PhotoImage(file=str(icon/'icon.png'))
+            root.iconphoto(True,self.icon)
+        except tk.TclError:pass  # 아이콘 파일이 없어도 앱은 실행
         self.cap=self.frame=self.box=self.dest=None
         self.rows={}
         self.candidate=''
@@ -662,6 +669,10 @@ class App:
         self.info.config(text=f'#{key} 개별 OCR   '+' / '.join(raw[:4]))
 
 if __name__=='__main__':
+    try:  # 작업 표시줄에 python 아이콘 대신 앱 아이콘이 보이도록 별도 앱으로 등록
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('redstar.LicensePlateRecognition')
+    except (AttributeError,OSError):pass
     root=tk.Tk()
     App(root)
     root.mainloop()

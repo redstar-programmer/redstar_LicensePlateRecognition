@@ -1,4 +1,11 @@
-﻿# 번호판 분석
+﻿# 번호판 분석 (Korean License Plate Recognition)
+
+<img src="assets/icon.png" width="64" align="right" alt="아이콘">
+
+블랙박스 영상에서 한국 번호판을 찾아 여러 프레임을 추적·합성해 판독하는 로컬 Windows 앱입니다. 인터넷과 API 키 없이 동작합니다.
+
+- 버전: **0.1.0** (`version.py`, 변경 내역은 [CHANGELOG.md](CHANGELOG.md))
+- 라이선스: [MIT](LICENSE). 포함된 모델 가중치의 라이선스는 각각 `models/LICENSE`(VRPDetectorKOR, MIT), `models/RapidOCR-LICENSE`(RapidOCR, Apache-2.0)를 따릅니다.
 
 Windows에서 start.bat을 더블클릭합니다. 영상을 연 뒤 상단 버튼으로 인식합니다. 영상을 열기만 해서는 인식하지 않습니다.
 - **번호판 식별**: 영상 전체에서 번호판을 찾아 오른쪽 **스캔 목록**에 보여 준 뒤, 찾은 번호판마다 개별 번호판 상세 식별과 같은 상세 분석을 이어서 합니다(30초 영상·번호판 6개 기준 약 1분). 흐린 글씨는 빠른 예비 판독이고, 상세 분석이 끝나면 최종 결과로 바뀝니다. 목록에서 번호판을 고르면 그 분석 결과(근거 PNG, 자리별 근거 포함)가 **분석 결과** 탭에 나오고, 더블클릭하면 그 탭으로 갑니다. 진행 중에 다시 누르면 중지합니다. 번호판마다 results 아래에 결과 폴더가 생깁니다.

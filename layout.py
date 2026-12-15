@@ -35,7 +35,9 @@ def layout(a):
     root.minsize(960,620)
     top=ttk.Frame(root,padding=(16,12))
     top.pack(fill='x')
-    ttk.Label(top,text='번호판 분석',style='Title.TLabel').pack(side='left',padx=(0,22))
+    ttk.Label(top,text='번호판 분석',style='Title.TLabel').pack(side='left')
+    from version import __version__
+    ttk.Label(top,text=f'v{__version__}',style='Muted.TLabel').pack(side='left',padx=(5,22),pady=(6,0))
     a.open_btn=ttk.Button(top,text='영상 열기',command=a.open)
     a.open_btn.pack(side='left')
     a.channel=ttk.Combobox(top,state='disabled',width=17,font=(FONT,9))
