@@ -36,6 +36,7 @@ class App:
         self.segment=[None,None]  # 현재 채널 프레임 번호
         # 채널(파일)별: 진행 중인 번호판 식별, 끝난 인식 목록, 마지막 개별 번호판 상세 식별 결과
         self.scan_jobs,self.scan_cache,self.results,self.path_names={},{},{},{}
+        self.segment_job=0  # 구간 저장 작업 번호(늦게 온 이전 작업 메시지 구분)
         self.q=queue.Queue()
         layout.layout(self)
         c=self.canvas
@@ -142,7 +143,8 @@ class App:
         self.path_names[path]=self.channels[k][1]
         if not self.load(path,0):return
         self.stream=stream
-        self.segment=[None if s is None else round(s*self.fps) for s in segment]
+        last=int(self.slider['to'])  # 안드로이드와 같이 새 채널의 [0, 마지막 프레임]으로 제한
+        self.segment=[None if s is None else min(max(round(s*self.fps),0),last) for s in segment]
         self.show_segment()
         self.seek(round(seconds*self.fps))
         self.status.config(text=f'{Path(self.source).name}   |   {self.channels[k][1]}')
@@ -183,11 +185,13 @@ class App:
         self.seg_save.config(state='disabled')
         self.status.config(text='구간 영상 저장 중…')
         source,path=self.source,self.path  # 저장 중에 다른 영상을 열어도 시작할 때의 원본으로 저장한다
+        self.segment_job+=1
+        job=self.segment_job
         def work():
             try:
-                how=channels.export(source,target,start,end,progress=lambda s:self.q.put(s))
-                self.q.put(('segment_done',path,f'구간 영상 저장 완료 · {how}   ·   {target}'))
-            except Exception as exc:self.q.put(('segment_done',path,exc))
+                how=channels.export(source,target,start,end,progress=lambda s:self.q.put(('segment_progress',path,s,job)))
+                self.q.put(('segment_done',path,f'구간 영상 저장 완료 · {how}   ·   {target}',job))
+            except Exception as exc:self.q.put(('segment_done',path,exc,job))
         threading.Thread(target=work,daemon=True).start()
 
     def set_tracks(self,tracks):
@@ -287,12 +291,16 @@ class App:
         threading.Thread(target=work,daemon=True).start()
 
     def scan_message(self,kind,path,value,job=None):
+        if kind=='segment_progress':  # 지금 보는 영상의 마지막 저장 작업만 상태 줄에
+            if job==self.segment_job and path==self.path:self.status.config(text=value)
+            return
         if kind=='segment_done':
-            self.show_segment()
+            current=path==self.path
+            if job==self.segment_job:self.show_segment()  # 그 뒤에 시작한 저장이 있으면 버튼은 그쪽이 정한다
             if isinstance(value,Exception):
-                self.status.config(text='구간 영상 저장 실패')
-                return messagebox.showerror('구간 저장 실패',str(value))
-            return self.status.config(text=value)
+                if current:self.status.config(text='구간 영상 저장 실패')
+                return messagebox.showerror('구간 저장 실패',str(value))  # 실패는 다른 영상을 보는 중이어도 알린다
+            return self.status.config(text=value if current else '이전 영상의 '+value)
         if self.scan_jobs.get(path) is not job:return  # 중지했거나 다시 시작했거나 다른 영상을 연 뒤의 메시지
         current=path==self.path
         name=self.path_names.get(path,'다른 채널').split('  ')[0]

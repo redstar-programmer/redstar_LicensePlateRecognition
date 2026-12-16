@@ -9,7 +9,8 @@ import java.nio.ByteOrder
 const val KEYFRAME = 0x10
 const val MAX_HEADER = 16 shl 20  // 헤더(hdrl) 크기 상한. 실제 블랙박스는 수 KB
 const val MAX_SAMPLE = 64 shl 20  // 영상 한 조각 크기 상한. 4K 키프레임도 수 MB
-const val MAX_INDEX = 256 shl 20  // idx1 크기 상한(1600만 항목)
+const val MAX_ENTRIES = 1 shl 20  // 조각 수 상한(약 105만). 두 채널 30fps 4시간 분량
+const val MAX_INDEX = 16 * MAX_ENTRIES  // idx1 크기 상한(16MiB)
 
 class Unsupported(message: String) : Exception(message)
 
@@ -103,30 +104,51 @@ class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStre
             if (avih == null) throw Unsupported("avih 헤더가 없습니다")
             val base = movi.first + 8  // 'movi' 글자 위치: idx1 위치는 여기 기준
             val moviEnd = movi.first + 8 + movi.second
-            val entries = ArrayList<Chunk>()
+            var entries = ArrayList<Chunk>()
             if (idx1 != null) {
                 if (idx1.second > MAX_INDEX) throw Unsupported("AVI 색인이 비정상적으로 큽니다")
-                val raw = src.read(idx1.first + 8, idx1.second.toInt())
-                val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-                val rows = (0 until raw.size / 16).map { i ->
-                    Triple(i * 16, bb.getInt(i * 16 + 8).toLong() and 0xffffffffL, bb.getInt(i * 16 + 12).toLong() and 0xffffffffL)
-                }
-                if (rows.isNotEmpty()) {
-                    val relative = base + rows[0].second + 4 <= size && fourcc(src.read(base + rows[0].second, 4), 0) == fourcc(raw, 0)
-                    for ((at, off, n) in rows) {
-                        val pos = if (relative) off + base else off
-                        // movi 밖을 가리키거나 너무 큰 항목은 버린다(잘린 파일·손상된 색인)
-                        if (base + 4 <= pos && pos + 8 + n <= moviEnd && n <= MAX_SAMPLE)
-                            entries.add(Chunk(fourcc(raw, at), bb.getInt(at + 4), pos, n.toInt()))
-                    }
-                }
-            } else {
-                // 색인이 없으면 movi를 훑는다(모두 키프레임으로 간주)
+                entries = index(src, src.read(idx1.first + 8, (idx1.second - idx1.second % 16).toInt()), base, moviEnd)
+            }
+            if (entries.isEmpty()) {
+                // 색인이 없거나 쓸 항목이 없으면 movi를 훑는다(모두 키프레임으로 간주)
                 for ((cc, pos, n) in chunks(src, movi.first + 12, moviEnd)) {
                     if (cc != "LIST" && n <= MAX_SAMPLE) entries.add(Chunk(cc, KEYFRAME, pos, n.toInt()))
+                    if (entries.size > MAX_ENTRIES) throw Unsupported("AVI 조각이 너무 많습니다")
                 }
             }
             return Avi(src, avih, streams, entries)
+        }
+
+        /** idx1 항목 중 실제 조각 머리와 맞는 것만, 같은 위치는 한 번만. 크기는 조각 머리의 값(실제 데이터 길이).
+         *  맞는다 = fourcc가 같고 색인 크기가 머리 크기 또는 짝수 맞춤 바이트를 더한 크기(일부 블랙박스는 홀수 조각의
+         *  색인 크기에 맞춤 바이트를 넣는다). 상대(movi 기준)·절대 위치는 앞쪽 32개 항목이 더 많이 맞는 쪽.
+         *  channels.py _index()와 같은 규칙. */
+        private fun index(src: ByteSource, raw: ByteArray, base: Long, moviEnd: Long): ArrayList<Chunk> {
+            val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            val count = raw.size / 16
+            fun off(i: Int) = bb.getInt(i * 16 + 8).toLong() and 0xffffffffL
+            fun len(i: Int) = bb.getInt(i * 16 + 12).toLong() and 0xffffffffL
+            fun sizeAt(pos: Long, i: Int): Int? {
+                if (pos < base + 4 || pos + 8 > moviEnd) return null
+                val h = src.read(pos, 8)
+                val hn = le(h, 4).toLong() and 0xffffffffL
+                val n = len(i)
+                if (fourcc(h, 0) != fourcc(raw, i * 16) || (n != hn && n != hn + (hn and 1L)) || pos + 8 + hn > moviEnd) return null
+                return hn.toInt()
+            }
+            fun fits(add: Long) = (0 until minOf(count, 32)).count { sizeAt(off(it) + add, it) != null }
+            val add = if (fits(base) >= fits(0)) base else 0L
+            val out = ArrayList<Chunk>(count)
+            val seen = HashSet<Long>(count * 2)
+            for (i in 0 until count) {
+                val pos = off(i) + add
+                // 손상된 항목(다른 조각·다른 크기·movi 밖·너무 큼)과 중복 위치는 버린다
+                if (pos in seen || len(i) > MAX_SAMPLE) continue
+                val m = sizeAt(pos, i) ?: continue
+                seen.add(pos)
+                out.add(Chunk(fourcc(raw, i * 16), bb.getInt(i * 16 + 4), pos, m))
+            }
+            return out
         }
     }
 
@@ -184,12 +206,15 @@ class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStre
         for (i in keep) {
             val raw = streams[i].raw.copyOf()
             val rb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-            var p = 4
+            var p = 4L
             while (p + 8 <= raw.size) {
-                val cc = fourcc(raw, p)
-                val m = rb.getInt(p + 4)
-                if (cc == "strh" && m >= 36) rb.putInt(p + 8 + 32, chosen[i]!!.size)  // dwLength
-                p += 8 + m + (m and 1)
+                val at = p.toInt()
+                val cc = fourcc(raw, at)
+                // 크기는 부호 없는 32비트. 범위를 넘는 조각에서 멈춘다(읽기 chunks()와 같은 규칙)
+                val m = rb.getInt(at + 4).toLong() and 0xffffffffL
+                if (m > raw.size - p - 8) break
+                if (cc == "strh" && m >= 36) rb.putInt(at + 8 + 32, chosen[i]!!.size)  // dwLength
+                p += 8 + m + (m and 1L)
             }
             put(hdrl, "LIST", raw.size); hdrl.write(raw)
         }

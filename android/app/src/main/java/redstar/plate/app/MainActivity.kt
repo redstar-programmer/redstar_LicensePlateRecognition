@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import redstar.plate.pyRound
 
 private const val OPEN_VIDEO = 1
 private const val SAVE_SEGMENT = 2
@@ -78,6 +79,8 @@ class MainActivity : Activity() {
     private var index = 0
     /** 화면(gray, bitmap)에 실제로 그려진 프레임. index는 요청 즉시 바뀌므로 디코딩이 끝나기 전에는 둘이 다르다. */
     private var shownFrame = -1
+    /** 번호판 고르기 요청 번호. 누르기·직접 지정·목록 선택·프레임/채널 이동마다 바뀐다. 늦게 끝난 이전 요청은 버린다. */
+    private var pick = 0
     private var gray: Mat? = null
     private var selected: PlateTrack? = null
     private var shown: Analysis? = null
@@ -263,6 +266,7 @@ class MainActivity : Activity() {
         frameView.onTap = { x, y -> tapped(x, y) }
         frameView.onBoxDrawn = onBoxDrawn@{ b ->
             if (shownFrame != index) { toast(LOADING); return@onBoxDrawn }
+            pick++
             selected = null
             frameView.box = b
             frameView.boxText = ""
@@ -553,6 +557,7 @@ class MainActivity : Activity() {
     private fun loadChannel(k: Int, frame: Int = 0) {
         current = k
         shownFrame = -1
+        pick++
         val c = channel ?: return
         seek.max = max(0, c.video.frameCount - 1)
         listChanged()
@@ -569,8 +574,10 @@ class MainActivity : Activity() {
         frameView.box = null
         val v = channels[k].video
         // 구간도 시각으로 옮긴다(채널마다 fps가 다를 수 있음). PC판 switch_channel과 같다.
-        segment = Array(2) { j -> segment[j]?.let { (it / oldFps * v.fps).roundToInt().coerceIn(0, max(0, v.frameCount - 1)) } }
-        loadChannel(k, (t * v.fps).roundToInt())
+        // 반올림은 파이썬 round와 같게(pyRound), 범위는 새 채널의 [0, 마지막 프레임]. PC판 switch_channel과 같다.
+        val last = max(0, v.frameCount - 1)
+        segment = Array(2) { j -> segment[j]?.let { pyRound(it / oldFps * v.fps).coerceIn(0, last) } }
+        loadChannel(k, pyRound(t * v.fps).coerceIn(0, last))
         showSegment()
         channelSpinner.setSelection(k)
         status.text = channel?.let { if (it.scanning.get()) "번호판 식별 중…" else it.scanNote.ifEmpty { SCAN_HELP } } ?: ""
@@ -632,6 +639,7 @@ class MainActivity : Activity() {
     /** 프레임을 옮기면 박스를 그 프레임에 맞춘다. 고른 트랙이 그 프레임에 있으면 그 위치로, 아니면(직접 지정한
      *  영역 포함) 지운다. 이전 프레임의 박스로 다른 차를 분석하지 않게 한다(PC판 seek과 같음). */
     private fun syncBox(i: Int) {
+        pick++
         val b = selected?.let { boxAt(it, i) }
         if (b == null && frameView.box != null) {
             frameView.boxText = ""
@@ -663,16 +671,19 @@ class MainActivity : Activity() {
             x >= b[0] - mx && x <= b[0] + b[2] + mx && y >= b[1] - my && y <= b[1] + b[3] + my
         }
         val frame = index
+        val mine = ++pick
         val img = g.clone()
+        // 늦게 끝난 요청이 그사이 바뀐 채널·프레임·선택을 덮지 않게
+        fun current() = channel === c && index == frame && pick == mine
         workers.execute {
             try {
                 if (hit != null) {
                     val b = refineBox(e, img, boxAt(hit, frame)!!)
-                    main.post { if (index == frame) { selected = hit; frameView.box = b; showTrack(hit) } }
+                    main.post { if (current()) { selected = hit; frameView.box = b; showTrack(hit) } }
                 } else {
                     val b = autoBox(e, img, x, y)
                     main.post {
-                        if (index != frame) return@post
+                        if (!current()) return@post
                         if (b == null) status.text = "검출 실패 · 길게 누른 채 끌어서 직접 지정하세요."
                         else {
                             selected = null
@@ -709,6 +720,7 @@ class MainActivity : Activity() {
     }
 
     private fun chooseTrack(t: PlateTrack) {
+        pick++
         selected = t
         frameView.box = t.box
         showFrame(t.best)
@@ -828,7 +840,8 @@ class MainActivity : Activity() {
                     if (t != null && t.analysis == null) { t.analysis = a; t.state = "완료" }
                     if (channel === c) {
                         setResult(a)
-                        frameView.boxText = a.candidate
+                        // 그사이 다른 번호판을 골랐거나 프레임을 옮겼으면 그 박스에 이 결과를 붙이지 않는다
+                        if (index == frame && frameView.box?.contentEquals(b) == true) frameView.boxText = a.candidate
                         listChanged()
                         refreshMarks()
                         showTab(1)

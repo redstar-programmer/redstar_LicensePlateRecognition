@@ -6,13 +6,14 @@ OpenCV는 파일의 첫 영상 트랙만 읽습니다. 다른 채널은 그 트�
 AVI가 아니거나 OpenDML(1GB 이상) 형식이면 단일 채널로 취급하고, 구간 저장은 OpenCV로 다시 압축합니다.
 """
 from pathlib import Path
-import hashlib, os, struct, tempfile, time
+import hashlib, os, shutil, struct, tempfile, time
 import cv2 as cv
 
 KEYFRAME = 0x10
 MAX_HEADER = 16 << 20  # 헤더(hdrl) 크기 상한. 실제 블랙박스는 수 KB
 MAX_SAMPLE = 64 << 20  # 영상 한 조각 크기 상한. 4K 키프레임도 수 MB
-MAX_INDEX = 256 << 20  # idx1 크기 상한(1600만 항목)
+MAX_ENTRIES = 1 << 20  # 조각 수 상한(약 105만). 두 채널 30fps 4시간 분량
+MAX_INDEX = 16 * MAX_ENTRIES  # idx1 크기 상한(16MiB)
 
 
 class Unsupported(ValueError):
@@ -85,25 +86,52 @@ def parse(path):
             if idx1[1] > MAX_INDEX:
                 raise Unsupported('AVI 색인이 비정상적으로 큽니다')
             f.seek(idx1[0] + 8)
-            raw = f.read(idx1[1])
-            rows = [struct.unpack_from('<4sIII', raw, i) for i in range(0, len(raw) - 15, 16)]
-            if rows:
-                f.seek(base + rows[0][2])
-                relative = f.read(4) == rows[0][0]
-                for cc, flags, off, n in rows:
-                    pos = off + base if relative else off
-                    # movi 밖을 가리키거나 너무 큰 항목은 버린다(잘린 파일·손상된 색인)
-                    if base + 4 <= pos and pos + 8 + n <= movi_end and n <= MAX_SAMPLE:
-                        entries.append((cc, flags, pos, n))
-        else:  # 색인이 없으면 movi를 훑는다 (키프레임 정보 없음: 모두 키프레임으로 간주)
+            raw = f.read(idx1[1] - idx1[1] % 16)
+            entries = _index(f, raw, base, movi_end)
+        if not entries:  # 색인이 없거나 쓸 항목이 없으면 movi를 훑는다 (키프레임 정보 없음: 모두 키프레임으로 간주)
             for cc, pos, n in chunks(f, movi[0] + 12, movi_end):
                 if cc != b'LIST' and n <= MAX_SAMPLE:
                     entries.append((cc, KEYFRAME, pos, n))
+                    if len(entries) > MAX_ENTRIES:
+                        raise Unsupported('AVI 조각이 너무 많습니다')
     by_stream = {}
     for cc, flags, pos, n in entries:
         if cc[:2].isdigit():
             by_stream.setdefault(int(cc[:2]), []).append((flags, pos, n))
     return dict(path=str(path), avih=avih, streams=streams, entries=entries, by_stream=by_stream)
+
+
+def _index(f, raw, base, movi_end):
+    """idx1 항목 중 실제 조각 머리와 맞는 것만, 같은 위치는 한 번만. 크기는 조각 머리의 값(실제 데이터 길이).
+    맞는다 = fourcc가 같고 색인 크기가 머리 크기 또는 짝수 맞춤 바이트를 더한 크기(일부 블랙박스는 홀수 조각의
+    색인 크기에 맞춤 바이트를 넣는다). 위치가 movi 기준(상대)인지 파일 기준(절대)인지는 앞쪽 32개 항목이
+    더 많이 맞는 쪽으로 정한다(첫 항목 하나로 정하면 그 항목이 손상됐을 때 전체가 어긋난다). Avi.kt index()와 같은 규칙."""
+    def size_at(pos, cc, n):
+        if pos < base + 4 or pos + 8 > movi_end:
+            return None
+        f.seek(pos)
+        h = f.read(8)
+        if len(h) < 8:
+            return None
+        hc, hn = struct.unpack('<4sI', h)
+        return hn if hc == cc and n in (hn, hn + (hn & 1)) and pos + 8 + hn <= movi_end else None
+
+    def fits(add):
+        return sum(size_at(off + add, cc, n) is not None for cc, _, off, n in struct.iter_unpack('<4sIII', raw[:16 * 32]))
+
+    add = base if fits(base) >= fits(0) else 0
+    entries, seen = [], set()
+    for cc, flags, off, n in struct.iter_unpack('<4sIII', raw):
+        pos = off + add
+        # 손상된 항목(다른 조각·다른 크기·movi 밖·너무 큼)과 중복 위치는 버린다
+        if pos in seen or n > MAX_SAMPLE:
+            continue
+        m = size_at(pos, cc, n)
+        if m is None:
+            continue
+        seen.add(pos)
+        entries.append((cc, flags, pos, m))
+    return entries
 
 
 def video_streams(info):
@@ -166,7 +194,7 @@ def write(info, out, keep, start=None, end=None):
     for i in keep:
         raw = bytearray(info['streams'][i]['raw'])  # 'strl' + subchunks
         for cc, p, m in _iter_bytes(raw, 4):
-            if cc == b'strh' and m >= 36:
+            if cc == b'strh' and m >= 36:  # _iter_bytes가 범위 안의 조각만 준다
                 struct.pack_into('<I', raw, p + 8 + 32, len(chosen[i]))  # dwLength
         hdrl += struct.pack('<4sI', b'LIST', len(raw)) + raw
     tmp = Path(str(out) + '.part')
@@ -203,8 +231,11 @@ def _write_body(info, tmp, hdrl, order, chosen, new_id):
 
 
 def _iter_bytes(raw, pos):
+    """메모리 안 조각 순회. 크기는 부호 없는 32비트이고, 범위를 넘는 조각에서 멈춘다(chunks와 같은 규칙)."""
     while pos + 8 <= len(raw):
         cc, n = struct.unpack_from('<4sI', raw, pos)
+        if n > len(raw) - pos - 8:
+            return
         yield cc, pos, n
         pos += 8 + n + (n & 1)
 
@@ -218,36 +249,48 @@ def channel_path(path, stream):
         return str(path)
     st = os.stat(path)
     key = hashlib.sha1(f'{Path(path).resolve()}|{st.st_size}|{st.st_mtime_ns}'.encode()).hexdigest()[:16]
-    TEMP.mkdir(exist_ok=True)
-    out = TEMP / f'{key}_s{stream}.avi'  # 원본 파일 이름은 남기지 않는다
+    out = _session() / f'{key}_s{stream}.avi'  # 원본 파일 이름은 남기지 않는다
     if not out.exists():
         write(info, out, [stream])
-    _created.add(out)
     return str(out)
 
 
-# 다른 채널의 임시 사본. 앱을 닫을 때 이번에 만든 것을 지우고(cleanup), 시작할 때 오래된 것을 지운다(prune).
+# 다른 채널의 임시 사본. 실행(창)마다 따로 폴더를 써서 여러 창이 같은 파일을 만들거나 지우지 않게 한다.
+# 앱을 닫을 때 그 폴더를 지우고(cleanup), 시작할 때 비정상 종료로 남은 오래된 것을 지운다(prune).
 TEMP = Path(tempfile.gettempdir()) / 'carnumber_channels'
-_created = set()
+_folder = None
+
+
+def _session():
+    global _folder
+    if _folder is None or not _folder.is_dir():  # prune이 지웠어도 다시 만든다
+        TEMP.mkdir(exist_ok=True)
+        _folder = Path(tempfile.mkdtemp(prefix='session_', dir=TEMP))
+    else:
+        os.utime(_folder)  # 쓰는 중인 폴더는 오래된 것으로 보이지 않게
+    return _folder
 
 
 def cleanup():
-    for f in list(_created):
-        try:
-            f.unlink(missing_ok=True)
-            _created.discard(f)
-        except OSError:
-            pass  # 아직 열려 있으면 다음 실행의 prune이 지운다
+    global _folder
+    if _folder is not None:
+        shutil.rmtree(_folder, ignore_errors=True)  # 아직 열린 파일이 있으면 다음 실행의 prune이 지운다
+        _folder = None
 
 
 def prune(max_age=86400):
-    """비정상 종료로 남은 임시 사본 정리. 다른 창이 쓰는 중일 수 있어 오래된 것만 지운다."""
+    """비정상 종료로 남은 임시 사본 정리. 다른 창이 쓰는 중일 수 있어 하루 넘게 손대지 않은 것만 지운다.
+    0.3.1 이전 판이 TEMP 바로 아래 남긴 사본(원본 파일 이름 포함)도 같은 기준으로 지운다."""
     if not TEMP.is_dir():
         return
     now = time.time()
     for f in TEMP.iterdir():
         try:
-            if f.suffix in ('.avi', '.part') and now - f.stat().st_mtime > max_age:
+            if f == _folder or now - f.stat().st_mtime <= max_age:
+                continue
+            if f.is_dir() and f.name.startswith('session_'):
+                shutil.rmtree(f, ignore_errors=True)
+            elif f.is_file() and f.suffix in ('.avi', '.part'):
                 f.unlink()
         except OSError:
             pass

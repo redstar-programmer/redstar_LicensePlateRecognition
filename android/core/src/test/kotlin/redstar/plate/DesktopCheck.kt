@@ -73,12 +73,13 @@ fun main(args: Array<String>) {
             println("${found.size}개")
         }
         "avidir" -> {
-            // 손상된 AVI 점검: 폴더의 *.avi마다 파싱 결과(채널 수, 항목 수). channels.py 결과와 비교한다.
-            for (f in File(args[1]).listFiles()!!.filter { it.name.endsWith(".avi") && !it.name.endsWith("_ch.avi") }.sortedBy { it.name }) {
+            // 손상된 AVI 점검: 폴더의 *.avi마다 파싱 결과와 10~15초 구간 저장(모든 스트림). channels.py 결과와 비교한다.
+            for (f in File(args[1]).listFiles()!!.filter { it.name.endsWith(".avi") }.sortedBy { it.name }) {
                 val r = try {
                     val avi = Avi.parse(FileSource(f.path))
-                    "ok ${maxOf(1, avi.describe().size)}ch entries=${avi.entries.size}"
-                } catch (e: Unsupported) { "Unsupported: ${e.message}" } catch (e: Throwable) { "ERROR ${e.javaClass.simpleName}: ${e.message}" }
+                    File(f.path + ".kt.out").outputStream().buffered().use { avi.write(it, avi.byStream.keys.sorted(), 10.0, 15.0) }
+                    "ok entries=${avi.entries.size} " + avi.byStream.toSortedMap().entries.joinToString(" ") { "${it.key}:${it.value.size}" }
+                } catch (e: Unsupported) { "Unsupported" } catch (e: Throwable) { "ERROR ${e.javaClass.simpleName}" }
                 println("${f.name.removeSuffix(".avi")}\t$r")
             }
         }
