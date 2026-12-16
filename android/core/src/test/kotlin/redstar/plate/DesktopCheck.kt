@@ -72,6 +72,16 @@ fun main(args: Array<String>) {
             for (r in found) println("${r.first}..${r.last} best=${r.best} box=${r.box.toList()} hits=${r.hits.size} ${r.label}")
             println("${found.size}개")
         }
+        "avidir" -> {
+            // 손상된 AVI 점검: 폴더의 *.avi마다 파싱 결과(채널 수, 항목 수). channels.py 결과와 비교한다.
+            for (f in File(args[1]).listFiles()!!.filter { it.name.endsWith(".avi") && !it.name.endsWith("_ch.avi") }.sortedBy { it.name }) {
+                val r = try {
+                    val avi = Avi.parse(FileSource(f.path))
+                    "ok ${maxOf(1, avi.describe().size)}ch entries=${avi.entries.size}"
+                } catch (e: Unsupported) { "Unsupported: ${e.message}" } catch (e: Throwable) { "ERROR ${e.javaClass.simpleName}: ${e.message}" }
+                println("${f.name.removeSuffix(".avi")}\t$r")
+            }
+        }
         "avi" -> {
             val avi = Avi.parse(FileSource(args[1]))
             println(avi.describe())

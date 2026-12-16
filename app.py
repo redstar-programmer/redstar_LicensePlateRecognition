@@ -182,11 +182,12 @@ class App:
             return messagebox.showerror('저장 오류','원본과 다른 이름을 고르세요.')
         self.seg_save.config(state='disabled')
         self.status.config(text='구간 영상 저장 중…')
+        source,path=self.source,self.path  # 저장 중에 다른 영상을 열어도 시작할 때의 원본으로 저장한다
         def work():
             try:
-                how=channels.export(self.source,target,start,end,progress=lambda s:self.q.put(s))
-                self.q.put(('segment_done',self.path,f'구간 영상 저장 완료 · {how}   ·   {target}'))
-            except Exception as exc:self.q.put(('segment_done',self.path,exc))
+                how=channels.export(source,target,start,end,progress=lambda s:self.q.put(s))
+                self.q.put(('segment_done',path,f'구간 영상 저장 완료 · {how}   ·   {target}'))
+            except Exception as exc:self.q.put(('segment_done',path,exc))
         threading.Thread(target=work,daemon=True).start()
 
     def set_tracks(self,tracks):
@@ -673,8 +674,13 @@ if __name__=='__main__':
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('redstar.LicensePlateRecognition')
     except (AttributeError,OSError):pass
+    channels.prune()
     root=tk.Tk()
-    App(root)
-    root.mainloop()
+    app=App(root)
+    try:
+        root.mainloop()
+    finally:
+        if app.cap:app.cap.release()  # 임시 채널 파일을 지울 수 있게 먼저 닫는다
+        channels.cleanup()
 
 

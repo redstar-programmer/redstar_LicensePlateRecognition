@@ -76,6 +76,8 @@ class MainActivity : Activity() {
     private var current = 0
     private val channel get() = channels.getOrNull(current)
     private var index = 0
+    /** 화면(gray, bitmap)에 실제로 그려진 프레임. index는 요청 즉시 바뀌므로 디코딩이 끝나기 전에는 둘이 다르다. */
+    private var shownFrame = -1
     private var gray: Mat? = null
     private var selected: PlateTrack? = null
     private var shown: Analysis? = null
@@ -259,7 +261,8 @@ class MainActivity : Activity() {
 
         frameView = FrameView(this)
         frameView.onTap = { x, y -> tapped(x, y) }
-        frameView.onBoxDrawn = { b ->
+        frameView.onBoxDrawn = onBoxDrawn@{ b ->
+            if (shownFrame != index) { toast(LOADING); return@onBoxDrawn }
             selected = null
             frameView.box = b
             frameView.boxText = ""
@@ -549,6 +552,7 @@ class MainActivity : Activity() {
 
     private fun loadChannel(k: Int, frame: Int = 0) {
         current = k
+        shownFrame = -1
         val c = channel ?: return
         seek.max = max(0, c.video.frameCount - 1)
         listChanged()
@@ -559,11 +563,15 @@ class MainActivity : Activity() {
     }
 
     private fun switchChannel(k: Int) {
-        val t = index / (channel?.video?.fps ?: 30.0)
+        val oldFps = channel?.video?.fps ?: 30.0
+        val t = index / oldFps
         selected = null
         frameView.box = null
-        val fps = channels[k].video.fps
-        loadChannel(k, (t * fps).roundToInt())
+        val v = channels[k].video
+        // 구간도 시각으로 옮긴다(채널마다 fps가 다를 수 있음). PC판 switch_channel과 같다.
+        segment = Array(2) { j -> segment[j]?.let { (it / oldFps * v.fps).roundToInt().coerceIn(0, max(0, v.frameCount - 1)) } }
+        loadChannel(k, (t * v.fps).roundToInt())
+        showSegment()
         channelSpinner.setSelection(k)
         status.text = channel?.let { if (it.scanning.get()) "번호판 식별 중…" else it.scanNote.ifEmpty { SCAN_HELP } } ?: ""
     }
@@ -586,6 +594,7 @@ class MainActivity : Activity() {
     /** 화면 프레임 읽기. 빠르게 여러 번 부르면 마지막 요청만 처리한다. */
     private fun showFrame(i: Int) {
         val c = channel ?: return
+        if (i != index) syncBox(i)
         index = i
         seek.progress = i
         timeLabel.text = timeText(i)
@@ -605,9 +614,11 @@ class MainActivity : Activity() {
                 }
                 val d = p.read(true) ?: return@execute
                 main.post {
-                    if (channel !== c) { d.gray.release(); return@post }
+                    // 그사이 다른 채널이나 다른 프레임을 요청했으면 버린다(최신 요청만 화면에)
+                    if (channel !== c || index != i) { d.gray.release(); return@post }
                     gray?.release()
                     gray = d.gray
+                    shownFrame = i
                     frameView.bitmap = d.bitmap
                     refreshMarks()
                 }
@@ -616,6 +627,17 @@ class MainActivity : Activity() {
                 main.post { status.text = "프레임을 읽지 못했습니다: ${t.message}" }
             }
         }
+    }
+
+    /** 프레임을 옮기면 박스를 그 프레임에 맞춘다. 고른 트랙이 그 프레임에 있으면 그 위치로, 아니면(직접 지정한
+     *  영역 포함) 지운다. 이전 프레임의 박스로 다른 차를 분석하지 않게 한다(PC판 seek과 같음). */
+    private fun syncBox(i: Int) {
+        val b = selected?.let { boxAt(it, i) }
+        if (b == null && frameView.box != null) {
+            frameView.boxText = ""
+            status.text = "프레임을 옮겨 영역을 해제했습니다. 번호판을 다시 누르거나 지정하세요."
+        }
+        frameView.box = b
     }
 
     private fun refreshMarks() {
@@ -634,6 +656,7 @@ class MainActivity : Activity() {
         val e = engine ?: return
         val c = channel ?: return
         val g = gray ?: return
+        if (shownFrame != index) { toast(LOADING); return }
         val hit = c.tracks?.firstOrNull { t ->
             val b = boxAt(t, index) ?: return@firstOrNull false
             val mx = max(b[2] * .3f, 24f); val my = max(b[3] * .6f, 24f)
@@ -788,10 +811,12 @@ class MainActivity : Activity() {
         val e = engine ?: return
         val b = frameView.box
         if (b == null) { toast("번호판을 누르거나, 길게 누른 채 끌어서 영역을 지정하세요."); return }
+        if (shownFrame != index) { toast(LOADING); return }
         if (!manualBusy.compareAndSet(false, true)) { toast("상세 식별 중입니다."); return }
         val n = radiusValue
         val frame = index
-        val t = selected
+        // 고른 트랙이 이 프레임에 있을 때만 결과를 그 트랙에 붙인다
+        val t = selected?.takeIf { boxAt(it, frame) != null }
         detailButton.on(false)
         status.text = "상세 식별 시작…"
         jobStarted("개별 번호판 상세 식별")
@@ -1014,6 +1039,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        const val LOADING = "영상을 불러오는 중입니다. 잠시 뒤 다시 하세요."
         const val SCAN_HELP = "번호판 식별: 영상 전체에서 번호판을 찾아 상세 분석까지 합니다. " +
             "개별 상세 식별: 영상 속 번호판을 눌러 고른 뒤 그 번호판만 정밀 판독합니다."
     }

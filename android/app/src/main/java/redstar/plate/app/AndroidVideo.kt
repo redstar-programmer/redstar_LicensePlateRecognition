@@ -342,11 +342,13 @@ class VideoFile(private val context: Context, val uri: Uri, val name: String) : 
     val source = object : ByteSource {
         override val size = channel.size()
         override fun read(pos: Long, n: Int): ByteArray {
+            // 파일 밖을 읽으려 하면 0으로 채운 배열을 돌려주지 않고 실패한다(잘린 파일).
+            if (pos < 0 || n < 0 || pos > size || n > size - pos) throw java.io.EOFException("영상 파일 범위 밖을 읽으려 했습니다")
             val buf = ByteBuffer.allocate(n)
             var p = pos
             while (buf.hasRemaining()) {
                 val r = channel.read(buf, p)
-                if (r < 0) break
+                if (r <= 0) throw java.io.EOFException("영상 파일을 끝까지 읽지 못했습니다")
                 p += r
             }
             return buf.array()

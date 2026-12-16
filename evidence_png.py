@@ -50,6 +50,12 @@ def examples(row):
 def render(data, folder):
     study=data.get('comparison',data)
     slots=study['slots']
+    # 최종 후보는 보조 모델 적용 후의 값(data['candidate']). comparison에는 적용 전 판독이 그대로 남아 있다.
+    final=data.get('candidate',study['candidate'])
+    assist=data.get('assist') or {}
+    filled={int(j):c for j,c in (assist.get('filled') or {}).items()}
+    support={int(j):v for j,v in (assist.get('support') or {}).items()}
+    if len(final)!=len(slots):filled={}
     used=[m for m in study['inputs'] if 'matrix' in m]
     # Keep the strongest source images, then display in input order.
     selected=sorted(range(len(used)),key=lambda i:-used[i]['quality'])[:9]
@@ -84,8 +90,9 @@ def render(data, folder):
 
     draw.rectangle((0,0,WIDTH,240),fill=INK)
     label(54,45,'번호판 판독 근거',32,'#86ead6',True)
-    label(54,130,study['candidate'],75,'white',True)
-    label(54,201,'AI 종합 후보   /   확정 판독 아님',25,'#d0e1ed')
+    label(54,130,final,75,'white',True)
+    note=f"보조 모델 {len(filled)}자리 보완 · 기본 {study['candidate']}" if filled else 'AI 종합 후보'
+    label(54,201,note+'  /  확정 판독 아님',25,'#d0e1ed',limit=720)
     origin=Path(data['source']).name if 'source' in data else '추출 이미지 분석'
     label(790,52,origin,29,'white',True,740)
     counts=f"입력 {len(study['inputs'])}장    /    정렬 {study['used']}장"
@@ -128,6 +135,9 @@ def render(data, folder):
         flagged=r.get('conflict')
         draw.rectangle((60,y,1540,y+62),fill='#fff0d6' if flagged else ('#f3f7fa' if i%2==0 else 'white'))
         values=(r['index'],r['choice'],r['ocr'],votes(r.get('strip_votes',{})),votes(r['stats']),examples(r))
+        if i in filled:  # 보조 모델이 채운 자리: 최종 글자와 그 근거
+            agree,total=support.get(i,(0,0))
+            values=(r['index'],filled[i],*values[2:5],f'보조 모델 {agree}/{total}장 일치')
         for col,(x,val) in enumerate(zip(xs,values)):
             color=AMBER if flagged else (TEAL if col==1 else INK)
             label(x,y+30,val,32 if col==1 else (20 if col==5 else 23),color,col==1,

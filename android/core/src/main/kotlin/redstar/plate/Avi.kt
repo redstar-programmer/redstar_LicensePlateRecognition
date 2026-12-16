@@ -7,6 +7,9 @@ import java.nio.ByteOrder
 // channels.py 대응: 블랙박스 다채널 AVI를 직접 읽고(채널별 H.264 조각), 구간을 원본 그대로 잘라 쓴다.
 
 const val KEYFRAME = 0x10
+const val MAX_HEADER = 16 shl 20  // 헤더(hdrl) 크기 상한. 실제 블랙박스는 수 KB
+const val MAX_SAMPLE = 64 shl 20  // 영상 한 조각 크기 상한. 4K 키프레임도 수 MB
+const val MAX_INDEX = 256 shl 20  // idx1 크기 상한(1600만 항목)
 
 class Unsupported(message: String) : Exception(message)
 
@@ -39,14 +42,25 @@ class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStre
     fun data(c: Chunk): ByteArray = source.read(c.pos + 8, c.size)
 
     companion object {
-        private fun chunks(src: ByteSource, start: Long, end: Long): Sequence<Triple<String, Long, Int>> = sequence {
+        /** [start, end) 안의 조각들. 크기는 부호 없는 32비트(Long). end를 넘는 조각에서 멈추고,
+         *  partial이면 그 조각을 end까지로 잘라 한 번 돌려준다(전원이 끊겨 잘린 파일의 movi). channels.py와 같은 규칙. */
+        private fun chunks(src: ByteSource, start: Long, end: Long, partial: Boolean = false): Sequence<Triple<String, Long, Long>> = sequence {
             var pos = start
             while (pos + 8 <= end) {
                 val h = src.read(pos, 8)
-                val n = le(h, 4)
+                val n = le(h, 4).toLong() and 0xffffffffL
+                if (n > end - pos - 8) {
+                    if (partial) yield(Triple(fourcc(h, 0), pos, end - pos - 8))
+                    break
+                }
                 yield(Triple(fourcc(h, 0), pos, n))
-                pos += 8L + (n.toLong() and 0xffffffffL) + (n and 1)
+                pos += 8L + n + (n and 1L)
             }
+        }
+
+        private fun ByteSource.bytes(pos: Long, n: Long): ByteArray {
+            if (n > MAX_HEADER) throw Unsupported("AVI 헤더가 비정상적으로 큽니다")
+            return read(pos, n.toInt())
         }
 
         fun parse(src: ByteSource): Avi {
@@ -54,11 +68,11 @@ class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStre
             val head = src.read(0, 12)
             if (fourcc(head, 0) != "RIFF" || fourcc(head, 8) != "AVI ") throw Unsupported("AVI 파일이 아닙니다")
             val size = src.size
-            var hdrl: Pair<Long, Int>? = null
-            var movi: Pair<Long, Int>? = null
-            var idx1: Pair<Long, Int>? = null
-            for ((cc, pos, n) in chunks(src, 12, size)) {
-                if (cc == "LIST") {
+            var hdrl: Pair<Long, Long>? = null
+            var movi: Pair<Long, Long>? = null
+            var idx1: Pair<Long, Long>? = null
+            for ((cc, pos, n) in chunks(src, 12, size, partial = true)) {
+                if (cc == "LIST" && n >= 4) {
                     when (fourcc(src.read(pos + 8, 4), 0)) {
                         "hdrl" -> hdrl = pos to n
                         "movi" -> movi = pos to n
@@ -68,16 +82,18 @@ class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStre
             val riffEnd = minOf(size, 8 + (le(head, 4).toLong() and 0xffffffffL) + 1)
             if (riffEnd < size - 1) throw Unsupported("여러 RIFF로 된 대용량(OpenDML) AVI는 지원하지 않습니다")
             if (hdrl == null || movi == null) throw Unsupported("AVI 헤더가 없습니다")
+            if (hdrl.second > MAX_HEADER) throw Unsupported("AVI 헤더가 비정상적으로 큽니다")
             var avih: ByteArray? = null
             val streams = ArrayList<AviStream>()
             for ((cc, pos, n) in chunks(src, hdrl.first + 12, hdrl.first + 8 + hdrl.second)) {
-                val data = src.read(pos + 8, n)
+                val data = src.bytes(pos + 8, n)
                 if (cc == "avih") avih = data
-                else if (cc == "LIST" && fourcc(data, 0) == "strl") {
+                else if (cc == "LIST" && n >= 4 && fourcc(data, 0) == "strl") {
                     val parts = HashMap<String, ByteArray>()
-                    for ((c2, p, m) in chunks(src, pos + 12, pos + 8 + n)) parts[c2] = src.read(p + 8, m)
+                    for ((c2, p, m) in chunks(src, pos + 12, pos + 8 + n)) parts[c2] = src.bytes(p + 8, m)
                     if ("indx" in parts) throw Unsupported("OpenDML 색인 AVI는 지원하지 않습니다")
                     val strh = parts["strh"] ?: ByteArray(0)
+                    if (strh.size < 28) throw Unsupported("AVI 스트림 헤더가 손상되었습니다")
                     streams.add(AviStream(data, if (strh.size >= 4) fourcc(strh, 0) else "",
                         (if (strh.size >= 24) le(strh, 20) else 0).takeIf { it != 0 } ?: 1,
                         (if (strh.size >= 28) le(strh, 24) else 0).takeIf { it != 0 } ?: 1,
@@ -86,21 +102,28 @@ class Avi(val source: ByteSource, val avih: ByteArray, val streams: List<AviStre
             }
             if (avih == null) throw Unsupported("avih 헤더가 없습니다")
             val base = movi.first + 8  // 'movi' 글자 위치: idx1 위치는 여기 기준
+            val moviEnd = movi.first + 8 + movi.second
             val entries = ArrayList<Chunk>()
             if (idx1 != null) {
-                val raw = src.read(idx1.first + 8, idx1.second)
+                if (idx1.second > MAX_INDEX) throw Unsupported("AVI 색인이 비정상적으로 큽니다")
+                val raw = src.read(idx1.first + 8, idx1.second.toInt())
                 val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
                 val rows = (0 until raw.size / 16).map { i ->
-                    Chunk(fourcc(raw, i * 16), bb.getInt(i * 16 + 4), bb.getInt(i * 16 + 8).toLong() and 0xffffffffL, bb.getInt(i * 16 + 12))
+                    Triple(i * 16, bb.getInt(i * 16 + 8).toLong() and 0xffffffffL, bb.getInt(i * 16 + 12).toLong() and 0xffffffffL)
                 }
                 if (rows.isNotEmpty()) {
-                    val relative = fourcc(src.read(base + rows[0].pos, 4), 0) == rows[0].fourcc
-                    for (r in rows) entries.add(Chunk(r.fourcc, r.flags, if (relative) r.pos + base else r.pos, r.size))
+                    val relative = base + rows[0].second + 4 <= size && fourcc(src.read(base + rows[0].second, 4), 0) == fourcc(raw, 0)
+                    for ((at, off, n) in rows) {
+                        val pos = if (relative) off + base else off
+                        // movi 밖을 가리키거나 너무 큰 항목은 버린다(잘린 파일·손상된 색인)
+                        if (base + 4 <= pos && pos + 8 + n <= moviEnd && n <= MAX_SAMPLE)
+                            entries.add(Chunk(fourcc(raw, at), bb.getInt(at + 4), pos, n.toInt()))
+                    }
                 }
             } else {
                 // 색인이 없으면 movi를 훑는다(모두 키프레임으로 간주)
-                for ((cc, pos, n) in chunks(src, movi.first + 12, movi.first + 8 + movi.second)) {
-                    if (cc != "LIST") entries.add(Chunk(cc, KEYFRAME, pos, n))
+                for ((cc, pos, n) in chunks(src, movi.first + 12, moviEnd)) {
+                    if (cc != "LIST" && n <= MAX_SAMPLE) entries.add(Chunk(cc, KEYFRAME, pos, n.toInt()))
                 }
             }
             return Avi(src, avih, streams, entries)

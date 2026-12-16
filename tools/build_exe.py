@@ -49,7 +49,8 @@ def main():
     work, dist = ROOT / 'build', ROOT / 'dist'
     out = dist / NAME
     shutil.rmtree(out, ignore_errors=True)
-    data = [f'models/{m};models' for m in MODELS] + ['assets/icon.ico;assets', 'assets/icon.png;assets']
+    data = [f'models/{m};models' for m in MODELS] + ['assets/icon.ico;assets', 'assets/icon.png;assets',
+                                                   'LICENSE;.', 'models/RapidOCR-LICENSE;models']  # 정보 창에 원문 표시
     cmd = [sys.executable, '-m', 'PyInstaller', str(ROOT / 'app.py'), '--noconfirm', '--clean', '--windowed',
            '--name', NAME, '--icon', str(ROOT / 'assets' / 'icon.ico'), '--python-option', 'X utf8',
            '--distpath', str(dist), '--workpath', str(work), '--specpath', str(work)]

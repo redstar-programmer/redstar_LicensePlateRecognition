@@ -51,6 +51,8 @@ def layout(a):
     a.export=ttk.Button(top,text='판독 근거 PNG 저장',style='Primary.TButton',
                         state='disabled',command=a.save_evidence)
     a.export.pack(side='right')
+    import about
+    ttk.Button(top,text='ⓘ 정보 · 출처',command=lambda:about.show(root)).pack(side='right',padx=(0,7))
     a.status=ttk.Label(root,text='영상을 여세요.',padding=(16,8),style='Muted.TLabel')
     a.status.pack(side='bottom',fill='x')
     a.progress=ttk.Progressbar(root,mode='indeterminate',length=1)
