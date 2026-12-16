@@ -199,10 +199,31 @@ class MainActivity : Activity() {
         (it.layoutParams as? LinearLayout.LayoutParams)?.apply { width = 0; weight = w }
     }
 
+    private fun showAbout() {
+        val licenses = listOf("VRPDetectorKOR 라이선스" to "LICENSE", "RapidOCR 라이선스" to "RapidOCR-LICENSE").joinToString("") { (title, file) ->
+            val body = runCatching { assets.open("licenses/$file").bufferedReader().use { it.readText() } }.getOrDefault("")
+            "\n\n■ $title\n$body"
+        }
+        val text = label(ABOUT_TEXT + licenses, 13f).apply {
+            setTextIsSelectable(true)
+            val p = (20 * dp).toInt(); setPadding(p, p / 2, p, 0)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("번호판 분석 v${BuildConfig.VERSION_NAME}")
+            .setView(ScrollView(this).apply { addView(text) })
+            .setPositiveButton("닫기", null)
+            .show()
+    }
+
     private fun buildUi() {
         val pad = (8 * dp).toInt()
+        val about = label("정보 · 데이터 출처", 12f, TEAL).apply {
+            paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener { showAbout() }
+        }
         val title = row(label("번호판 분석", 18f, TEAL).apply { setTypeface(typeface, Typeface.BOLD) },
-            label("v${BuildConfig.VERSION_NAME}", 12f, MUTED))
+            label("v${BuildConfig.VERSION_NAME}", 12f, MUTED), about)
         title.setPadding(pad, pad, pad, 0)
 
         channelSpinner = Spinner(this)

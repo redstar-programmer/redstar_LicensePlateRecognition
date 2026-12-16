@@ -14,10 +14,13 @@ val versionNumber = appVersion.split('.').map { it.toInt() }.let { (a, b, c) -> 
 val modelNames = listOf("yolov8n_plate_detect.onnx", "yolov8m_number_detect.onnx",
     "korean_PP-OCRv5_rec_mobile.onnx", "PP-OCRv6_rec_small.onnx", "plate_rec.onnx")
 val copyModels = tasks.register<Copy>("copyModels") {
-    from(rootProject.file("../models")) { include(modelNames) }
-    into(layout.buildDirectory.dir("modelAssets/models"))
+    // 모델 가중치의 라이선스 원문도 함께 넣는다(MIT, Apache-2.0은 재배포 시 원문 포함 필요).
+    val licenseNames = listOf("LICENSE", "RapidOCR-LICENSE")
+    into(layout.buildDirectory.dir("modelAssets"))
+    from(rootProject.file("../models")) { include(modelNames); into("models") }
+    from(rootProject.file("../models")) { include(licenseNames); into("licenses") }
     doFirst {
-        val missing = modelNames.filter { !rootProject.file("../models/$it").isFile }
+        val missing = (modelNames + licenseNames).filter { !rootProject.file("../models/$it").isFile }
         if (missing.isNotEmpty()) throw GradleException("models 폴더에 모델이 없습니다: $missing")
     }
 }
