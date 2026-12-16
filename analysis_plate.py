@@ -1,7 +1,7 @@
 ﻿from pathlib import Path
 from collections import Counter
 from datetime import datetime
-import json, re, hashlib
+import json, re, hashlib, sys
 import cv2 as cv
 import numpy as np
 import korean
@@ -195,7 +195,9 @@ def save(path,a):
     cv.imencode('.png',a)[1].tofile(str(path))
 
 def new_folder(root=None):
-    dest=Path(root or Path(__file__).parent/'results')/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    # 실행 파일(PyInstaller)로 돌 때는 내부 폴더가 아니라 exe 옆 results에 저장한다
+    base=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).parent
+    dest=Path(root or base/'results')/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     dest.mkdir(parents=True)
     return dest
 

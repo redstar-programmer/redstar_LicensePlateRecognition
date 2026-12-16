@@ -34,3 +34,8 @@ training/*.log
 # 형식은 regression/cases.example.json 참고
 regression/cases.json
 regression/baseline.json
+
+# Windows 실행 파일 빌드(tools/build_exe.py)
+.win_build/
+build/
+dist/

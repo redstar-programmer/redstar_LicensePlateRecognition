@@ -8,7 +8,9 @@
 - 라이선스: [MIT](LICENSE). 포함된 모델 가중치의 라이선스는 각각 `models/LICENSE`(VRPDetectorKOR, MIT), `models/RapidOCR-LICENSE`(RapidOCR, Apache-2.0)를 따릅니다.
 - 데이터 출처: 보조 글자 인식 모델(`plate_rec.onnx`)은 과학기술정보통신부의 재원으로 한국지능정보사회진흥원의 지원을 받아 구축된 "자동차 차종/연식/번호판 인식용 영상"(AI 허브, aihub.or.kr)을 활용해 학습했습니다. 자세한 내용은 아래 [데이터 출처](#데이터-출처)를 보세요.
 
-Windows에서 start.bat을 더블클릭합니다. 영상을 연 뒤 상단 버튼으로 인식합니다. 영상을 열기만 해서는 인식하지 않습니다.
+**실행**: [Releases](https://github.com/redstar-programmer/redstar_LicensePlateRecognition/releases)에서 `LicensePlate-<버전>-windows-x64.zip`을 받아 압축을 풀고 `LicensePlate.exe`를 실행합니다. Python 설치가 필요 없고 모델도 들어 있습니다(64비트 Windows). 결과는 exe 옆 `results` 폴더에 저장됩니다. 소스로 실행하려면 start.bat을 더블클릭합니다(아래 설치 참고).
+
+영상을 연 뒤 상단 버튼으로 인식합니다. 영상을 열기만 해서는 인식하지 않습니다.
 - **번호판 식별**: 영상 전체에서 번호판을 찾아 오른쪽 **스캔 목록**에 보여 준 뒤, 찾은 번호판마다 개별 번호판 상세 식별과 같은 상세 분석을 이어서 합니다(30초 영상·번호판 6개 기준 약 1분). 흐린 글씨는 빠른 예비 판독이고, 상세 분석이 끝나면 최종 결과로 바뀝니다. 목록에서 번호판을 고르면 그 분석 결과(근거 PNG, 자리별 근거 포함)가 **분석 결과** 탭에 나오고, 더블클릭하면 그 탭으로 갑니다. 진행 중에 다시 누르면 중지합니다. 번호판마다 results 아래에 결과 폴더가 생깁니다.
 - **개별 번호판 상세 식별**: 고른 번호판 하나를 앞뒤 프레임까지 추적해 정밀 판독합니다. 번호판은 스캔 목록이나 영상 속 노란 점선 박스 클릭, 번호판 더블클릭(주변 자동 검출), Shift+드래그(직접 지정)로 고릅니다. 번호판 식별이 다른 기준 프레임을 골랐을 때 원하는 장면에서 다시 분석하는 용도입니다. 추적 범위는 하단 "앞뒤 각 N 프레임"이며 번호판 식별의 상세 분석도 이 값을 씁니다.
 
@@ -23,6 +25,8 @@ Windows에서 start.bat을 더블클릭합니다. 영상을 연 뒤 상단 버�
 스캔(`scan.py`)은 초당 약 6프레임을 화면 타일로 나눠 번호판 검출 모델로 찾고, 위치로 이어 번호판별로 묶습니다. 간판·창문·보닛 반사를 거르기 위해 숫자가 3개 이상 보이고 바탕이 글자보다 밝은 것만 남깁니다. 같은 차가 가려졌다 다시 보이면 목록에 두 번 나올 수 있습니다. 앱 화면 점검은 `python -X utf8 smoke_scan.py`입니다.
 
 현재 PC는 필요한 패키지와 한국어 모델이 설치되어 있습니다. 다른 PC에서는 Tk 포함 Python 3.14와 함께 `python -m pip install -r requirements.txt`를 실행하세요. models 폴더의 ONNX 파일 4개를 함께 복사하세요. 앱은 모델을 자동 다운로드하지 않습니다. 로컬 분석에는 인터넷과 API 키가 필요하지 않습니다.
+
+**Windows 실행 파일 만들기**: `py -3.14 -m venv .win_build` 후 `.win_build\Scripts\python -m pip install -r requirements.txt pyinstaller`, 그리고 `.win_build\Scripts\python tools\build_exe.py`를 실행하면 `dist\LicensePlate-<버전>-windows-x64.zip`이 생깁니다. models 폴더에 아래 모델 5개(`plate_rec.onnx` 포함)가 있어야 합니다. zip에는 데이터 출처·라이선스 안내(`읽어 주세요.txt`, `LICENSE.txt`, `licenses/`)가 함께 들어갑니다.
 
 필요한 모델은 `korean_PP-OCRv5_rec_mobile.onnx`, `PP-OCRv6_rec_small.onnx`, `yolov8n_plate_detect.onnx`, `yolov8m_number_detect.onnx` 4개입니다. 선택 사항으로 `plate_rec.onnx`(training/에서 AI Hub 데이터로 학습한 보조 모델)를 넣으면 결과의 ?만 엄격한 조건(프레임 3장 이상, 80% 이상 일치, 확정 글자와 모순 없음)으로 채우고, 확정 글자와 다르게 읽으면 "보조 모델 … (원본 확인)"으로 알립니다. 확정 글자는 바꾸지 않으며, 파일이 없으면 이 단계를 건너뜁니다. 모델 가중치, 영상, results 폴더는 git에 포함하지 않습니다. `experiments/vehicle/`은 앱에서 사용하지 않는 차량 외형 인식 실험이며 `models/vehicles/`, `.vehicle_build/`와 함께 배포에서 제외해도 됩니다.
 
