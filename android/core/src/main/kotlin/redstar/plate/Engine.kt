@@ -95,7 +95,8 @@ class Engine(private val modelDir: File, private val detectThreads: Int = 4, pri
         val ALL = listOf(PLATE, NUMBER) + MODELS.values + ASSIST.values
     }
 
-    private val env = OrtEnvironment.getEnvironment()
+    // 오프라인 전용: ONNX Runtime 텔레메트리를 끈다(안드로이드판은 매니페스트에서 전송 모듈과 인터넷 권한도 뺀다)
+    private val env = OrtEnvironment.getEnvironment().also { it.setTelemetry(false) }
     private val sessions = HashMap<String, OrtSession>()
     private val alphabets = HashMap<String, List<String>>()
 

@@ -829,6 +829,7 @@ class MainActivity : Activity() {
         val frame = index
         // 고른 트랙이 이 프레임에 있을 때만 결과를 그 트랙에 붙인다
         val t = selected?.takeIf { boxAt(it, frame) != null }
+        val mine = pick  // 시작한 뒤 선택·프레임·채널이 바뀌면 끝났을 때 화면을 덮지 않는다
         detailButton.on(false)
         status.text = "상세 식별 시작…"
         jobStarted("개별 번호판 상세 식별")
@@ -836,16 +837,21 @@ class MainActivity : Activity() {
             try {
                 val a = analyze(e, c.video, frame, b.copyOf(), n, { msg -> notice(msg); main.post { if (channel === c) status.text = msg } })
                 main.post {
+                    // 결과 보관(채널의 마지막 상세 식별, 고른 트랙)은 화면 상태와 상관없이 한다
                     c.manual = a
                     if (t != null && t.analysis == null) { t.analysis = a; t.state = "완료" }
-                    if (channel === c) {
+                    if (channel === c && pick == mine && index == frame) {
                         setResult(a)
-                        // 그사이 다른 번호판을 골랐거나 프레임을 옮겼으면 그 박스에 이 결과를 붙이지 않는다
-                        if (index == frame && frameView.box?.contentEquals(b) == true) frameView.boxText = a.candidate
+                        if (frameView.box?.contentEquals(b) == true) frameView.boxText = a.candidate
                         listChanged()
                         refreshMarks()
                         showTab(1)
                         status.text = "추적 ${a.frames.size}장  |  ? 미확인 글자 · … 앞자리 수 미확인  |  여러 장을 조합한 추정입니다. 원본과 대조하세요."
+                    } else {
+                        // 그사이 다른 번호판·프레임·채널을 골랐으면 지금 화면은 그대로 두고 알리기만 한다
+                        val msg = if (t != null) "이전에 고른 번호판의 상세 식별이 끝났습니다. 목록에서 그 번호판을 누르면 결과가 보입니다."
+                                  else "이전에 지정한 영역의 상세 식별이 끝났습니다."
+                        if (channel === c) { listChanged(); refreshMarks(); status.text = msg } else toast(msg)
                     }
                 }
             } catch (x: Throwable) {

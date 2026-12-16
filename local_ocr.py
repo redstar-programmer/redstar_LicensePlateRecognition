@@ -5,6 +5,7 @@ import unicodedata
 import cv2 as cv
 import numpy as np
 import onnxruntime as ort
+ort.disable_telemetry_events()  # 오프라인 전용: ONNX Runtime 텔레메트리(Windows ETW 이벤트)를 끈다. 세션 생성 전에 호출
 
 MODELS = {'v5': 'korean_PP-OCRv5_rec_mobile.onnx', 'v6': 'PP-OCRv6_rec_small.onnx'}
 # 보조 모델: 주 판독 투표에는 쓰지 않고, 확정되지 않은 ? 자리만 엄격한 조건으로 채운다.

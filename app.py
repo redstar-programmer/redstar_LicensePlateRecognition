@@ -295,12 +295,13 @@ class App:
             if job==self.segment_job and path==self.path:self.status.config(text=value)
             return
         if kind=='segment_done':
-            current=path==self.path
-            if job==self.segment_job:self.show_segment()  # 그 뒤에 시작한 저장이 있으면 버튼은 그쪽이 정한다
+            latest=job==self.segment_job
+            if latest:self.show_segment()  # 그 뒤에 시작한 저장이 있으면 버튼은 그쪽이 정한다
+            shown=latest and path==self.path  # 상태 줄은 지금 보는 영상의 마지막 저장 작업만
             if isinstance(value,Exception):
-                if current:self.status.config(text='구간 영상 저장 실패')
+                if shown:self.status.config(text='구간 영상 저장 실패')
                 return messagebox.showerror('구간 저장 실패',str(value))  # 실패는 다른 영상을 보는 중이어도 알린다
-            return self.status.config(text=value if current else '이전 영상의 '+value)
+            if shown:self.status.config(text=value)
         if self.scan_jobs.get(path) is not job:return  # 중지했거나 다시 시작했거나 다른 영상을 연 뒤의 메시지
         current=path==self.path
         name=self.path_names.get(path,'다른 채널').split('  ')[0]

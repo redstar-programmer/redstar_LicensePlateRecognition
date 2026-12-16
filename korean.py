@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import cv2 as cv
 import onnxruntime as ort
+ort.disable_telemetry_events()  # 오프라인 전용: ONNX Runtime 텔레메트리(Windows ETW 이벤트)를 끈다. 세션 생성 전에 호출
 
 LABELS='1234567890가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배허하호'
 @cache
