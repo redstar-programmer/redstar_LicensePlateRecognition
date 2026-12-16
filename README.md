@@ -4,7 +4,7 @@
 
 블랙박스 영상에서 한국 번호판을 찾아 여러 프레임을 추적·합성해 판독하는 로컬 Windows 앱입니다. 인터넷과 API 키 없이 동작합니다.
 
-- 버전: **0.3.0** (`version.py`, 변경 내역은 [CHANGELOG.md](CHANGELOG.md))
+- 버전: **0.3.1** (`version.py`, 변경 내역은 [CHANGELOG.md](CHANGELOG.md))
 - 라이선스: [MIT](LICENSE). 포함된 모델 가중치의 라이선스는 각각 `models/LICENSE`(VRPDetectorKOR, MIT), `models/RapidOCR-LICENSE`(RapidOCR, Apache-2.0)를 따릅니다.
 - 데이터 출처: 보조 글자 인식 모델(`plate_rec.onnx`)은 과학기술정보통신부의 재원으로 한국지능정보사회진흥원의 지원을 받아 구축된 "자동차 차종/연식/번호판 인식용 영상"(AI 허브, aihub.or.kr)을 활용해 학습했습니다. 자세한 내용은 아래 [데이터 출처](#데이터-출처)를 보세요.
 
