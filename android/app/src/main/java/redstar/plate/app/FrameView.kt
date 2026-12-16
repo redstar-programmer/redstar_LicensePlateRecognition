@@ -43,8 +43,9 @@ class FrameView(context: Context) : View(context) {
     private val paintImage = Paint(Paint.FILTER_BITMAP_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2 * density }
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13 * density; isFakeBoldText = true }
-    private val labelBg = Paint().apply { color = Color.argb(200, 0, 0, 0) }
-    private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 15 * density; textAlign = Paint.Align.CENTER }
+    private val labelBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(215, 11, 18, 32) }
+    private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(226, 232, 240); textSize = 16 * density; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+    private val hintSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(100, 116, 139); textSize = 12.5f * density; textAlign = Paint.Align.CENTER }
 
     private fun base(): Float {
         val b = bitmap ?: return 1f
@@ -164,10 +165,11 @@ class FrameView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { clampPan() }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Color.rgb(17, 24, 39))
+        canvas.drawColor(Color.rgb(11, 18, 32))
         val b = bitmap
         if (b == null) {
-            canvas.drawText("영상 열기로 블랙박스 영상을 고르세요", width / 2f, height / 2f, hint)
+            canvas.drawText("블랙박스 영상을 열어 주세요", width / 2f, height / 2f - 4 * density, hint)
+            canvas.drawText("위의 '영상 열기' 또는 파일 앱에서 공유", width / 2f, height / 2f + 18 * density, hintSmall)
             return
         }
         val m = matrix()
@@ -179,14 +181,16 @@ class FrameView(context: Context) : View(context) {
             val w = label.measureText(text) + 8 * density
             val h = label.textSize + 6 * density
             val top = if (r.top - h > 0) r.top - h else r.bottom
-            canvas.drawRect(r.left, top, r.left + w, top + h, labelBg)
-            canvas.drawText(text, r.left + 4 * density, top + h - 4 * density, label)
+            val gap = 3 * density
+            val y = if (top < r.top) top - gap else top + gap
+            canvas.drawRoundRect(r.left, y, r.left + w, y + h, 4 * density, 4 * density, labelBg)
+            canvas.drawText(text, r.left + 4 * density, y + h - 4.5f * density, label)
         }
         for (mk in marks) {
             val c = when { mk.selected -> Color.rgb(250, 204, 21); mk.done -> Color.rgb(45, 212, 191); else -> Color.rgb(148, 163, 184) }
             stroke.color = c
             val r = rect(mk.box)
-            canvas.drawRect(r, stroke)
+            canvas.drawRoundRect(r, 3 * density, 3 * density, stroke)
             tag(r, mk.text, c)
         }
         box?.let {

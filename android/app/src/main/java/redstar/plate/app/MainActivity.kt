@@ -5,12 +5,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -22,11 +23,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.BaseAdapter
-import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
@@ -51,9 +51,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val TEAL = 0xFF0F766E.toInt()
-private const val INK = 0xFF1F2937.toInt()
-private const val MUTED = 0xFF6B7280.toInt()
 private const val OPEN_VIDEO = 1
 private const val SAVE_SEGMENT = 2
 
@@ -94,10 +91,12 @@ class MainActivity : Activity() {
             }
             try { WorkService.start(this, text) } catch (_: Exception) {}
         }
+        updateBusy()
     }
 
     private fun jobFinished() {
         if (running.decrementAndGet() == 0) WorkService.stop(this)
+        main.post { updateBusy() }
     }
 
     /** 진행 문구를 알림에도(1초에 한 번까지) */
@@ -110,24 +109,28 @@ class MainActivity : Activity() {
     }
     private var segment = arrayOfNulls<Int>(2)
 
+    private lateinit var ui: Ui
     private lateinit var root: LinearLayout
-    private lateinit var left: LinearLayout
+    private lateinit var header: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var parts: Parts
     private lateinit var frameView: FrameView
     private lateinit var status: TextView
+    private lateinit var progress: ProgressBar
     private lateinit var channelSpinner: Spinner
-    private lateinit var scanButton: Button
-    private lateinit var detailButton: Button
-    private lateinit var radius: Spinner
+    private lateinit var scanButton: TextView
+    private lateinit var detailButton: TextView
     private lateinit var seek: SeekBar
     private lateinit var timeLabel: TextView
-    private lateinit var segLabel: TextView
-    private lateinit var listTab: Button
-    private lateinit var resultTab: Button
-    private lateinit var list: ListView
-    private lateinit var resultScroll: ScrollView
+    private lateinit var summary: TextView
+    private lateinit var tabs: Segmented
+    private lateinit var rows: LinearLayout
+    private lateinit var listCard: LinearLayout
+    private lateinit var empty: TextView
+    private lateinit var scroller: ScrollView
     private lateinit var result: LinearLayout
-    private lateinit var controls: List<View>
-    private val adapter = TrackAdapter()
+    private var radiusValue = 30
+    private var bars = IntArray(4)
 
     private val dp get() = resources.displayMetrics.density
 
@@ -169,44 +172,18 @@ class MainActivity : Activity() {
 
     // ---------------- 화면 구성 ----------------
 
-    private fun button(text: String, primary: Boolean = false, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        textSize = 14f
-        minHeight = 0; minimumHeight = 0
-        setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
-        background = GradientDrawable().apply {
-            cornerRadius = 8 * dp
-            if (primary) setColor(TEAL) else { setColor(Color.WHITE); setStroke((1 * dp).toInt(), 0xFFCBD5E1.toInt()) }
-        }
-        setTextColor(if (primary) Color.WHITE else INK)
-        setOnClickListener { onClick() }
-    }
-
-    private fun label(text: String = "", size: Float = 13f, color: Int = INK) = TextView(this).apply {
-        this.text = text; textSize = size; setTextColor(color)
-    }
-
-    private fun row(vararg views: View, gravity: Int = Gravity.CENTER_VERTICAL) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        this.gravity = gravity
-        for (v in views) addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = (6 * dp).toInt()
-        })
-    }
-
-    private fun weighted(v: View, w: Float = 1f) = v.also {
-        (it.layoutParams as? LinearLayout.LayoutParams)?.apply { width = 0; weight = w }
-    }
+    /** 화면 방향에 따라 다시 배치하는 덩어리들 */
+    private class Parts(val appBar: View, val tools: View, val seekRow: View, val nav: View,
+                        val actions: View, val options: View, val statusBox: View)
 
     private fun showAbout() {
         val licenses = listOf("VRPDetectorKOR 라이선스" to "LICENSE", "RapidOCR 라이선스" to "RapidOCR-LICENSE").joinToString("") { (title, file) ->
             val body = runCatching { assets.open("licenses/$file").bufferedReader().use { it.readText() } }.getOrDefault("")
             "\n\n■ $title\n$body"
         }
-        val text = label(ABOUT_TEXT + licenses, 13f).apply {
+        val text = ui.text(ABOUT_TEXT + licenses, 13.5).apply {
             setTextIsSelectable(true)
-            val p = (20 * dp).toInt(); setPadding(p, p / 2, p, 0)
+            val p = ui.px(22); setPadding(p, p / 2, p, 0)
         }
         AlertDialog.Builder(this)
             .setTitle("번호판 분석 v${BuildConfig.VERSION_NAME}")
@@ -215,28 +192,70 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun buildUi() {
-        val pad = (8 * dp).toInt()
-        val about = label("정보 · 데이터 출처", 12f, TEAL).apply {
-            paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
-            setPadding(pad, pad, pad, pad)
-            setOnClickListener { showAbout() }
-        }
-        val title = row(label("번호판 분석", 18f, TEAL).apply { setTypeface(typeface, Typeface.BOLD) },
-            label("v${BuildConfig.VERSION_NAME}", 12f, MUTED), about)
-        title.setPadding(pad, pad, pad, 0)
+    /** 어두운 바탕의 채널 선택(펼친 목록은 밝게) */
+    private fun channelAdapter(items: List<String>) = object : ArrayAdapter<String>(this, 0, items) {
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            ((convertView?.takeIf { it.tag == "view" } as? TextView) ?: ui.text("", 13.5, C.DARK_TEXT, MEDIUM).apply {
+                tag = "view"
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                setPadding(ui.px(12), ui.px(9), ui.px(12), ui.px(9))
+            }).apply { text = "${getItem(position)}   ▾" }
 
-        channelSpinner = Spinner(this)
-        channelSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { if (pos != current) switchChannel(pos) }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
+        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+            ((convertView?.takeIf { it.tag == "drop" } as? TextView) ?: ui.text("", 15, C.INK).apply {
+                tag = "drop"
+                setPadding(ui.px(18), ui.px(14), ui.px(18), ui.px(14))
+            }).apply { text = getItem(position) }
+    }
+
+    private fun buildUi() {
+        ui = Ui(this)
+        val p = ui.px(12)
+
+        // 앱 바: 아이콘, 이름, 버전, 정보(데이터 출처는 늘 여기서 볼 수 있다)
+        val icon = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            background = ui.shape(Color.WHITE, 8)
+            clipToOutline = true
         }
-        val openButton = button("영상 열기") { pickVideo() }
-        scanButton = button("번호판 식별", primary = true) { toggleScan() }
-        detailButton = button("개별 번호판 상세 식별") { startDetail() }
-        val bar1 = row(openButton, channelSpinner)
-        val bar2 = row(scanButton, detailButton)
-        listOf(bar1, bar2).forEach { it.setPadding(pad, pad / 2, pad, 0) }
+        val version = ui.text("v${BuildConfig.VERSION_NAME}", 11, C.DARK_MUTED, MEDIUM).apply {
+            background = ui.shape(C.DARK_2, 8)
+            setPadding(ui.px(7), ui.px(2), ui.px(7), ui.px(2))
+        }
+        val about = ui.button("ⓘ  정보 · 출처", Kind.GHOST_DARK, small = true) { showAbout() }.apply {
+            textSize = 12.5f; minHeight = ui.px(32)
+            setPadding(ui.px(10), ui.px(5), ui.px(10), ui.px(5))
+        }
+        val appBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(icon, lp(ui.px(28), ui.px(28)))
+            addView(ui.text("번호판 분석", 17, Color.WHITE, MEDIUM), lp(WC, WC, start = ui.px(10)))
+            addView(version, lp(WC, WC, start = ui.px(8)))
+            addView(ui.spacer(), lp(0, 1, 1f))
+            addView(about, lp(WC, WC))
+            setPadding(p, ui.px(8), p, ui.px(8))
+        }
+
+        // 채널 선택과 영상 열기
+        channelSpinner = Spinner(this, Spinner.MODE_DROPDOWN).apply {
+            background = ui.shape(C.DARK_2, 10)
+            adapter = channelAdapter(listOf("영상 없음"))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { if (pos != current && channels.isNotEmpty()) switchChannel(pos) }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        val openButton = ui.button("영상 열기", Kind.FILLED, small = true) { pickVideo() }.apply {
+            setPadding(ui.px(16), ui.px(7), ui.px(16), ui.px(7))
+        }
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(channelSpinner, lp(0, WC, 1f))
+            addView(openButton, lp(WC, WC, start = ui.px(8)))
+            setPadding(p, 0, p, ui.px(10))
+        }
 
         frameView = FrameView(this)
         frameView.onTap = { x, y -> tapped(x, y) }
@@ -244,106 +263,180 @@ class MainActivity : Activity() {
             selected = null
             frameView.box = b
             frameView.boxText = ""
-            status.text = "직접 지정한 영역입니다. 개별 번호판 상세 식별을 누르세요."
+            status.text = "직접 지정한 영역입니다. 개별 상세 식별을 누르세요."
             refreshMarks()
         }
 
-        seek = SeekBar(this)
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, user: Boolean) { if (user) timeLabel.text = timeText(p) }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) { showFrame(seek.progress) }
-        })
-        timeLabel = label("", 12f, MUTED).apply { gravity = Gravity.END }
-        val nav = row(button("−1초") { step(-secondFrames()) }, button("◀") { step(-1) }, button("▶") { step(1) },
-            button("+1초") { step(secondFrames()) })
-        for (i in 0 until nav.childCount) weighted(nav.getChildAt(i))
-        val seekRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(seek)
-            addView(timeLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // 재생 위치
+        seek = SeekBar(this).apply {
+            progressTintList = ColorStateList.valueOf(C.ACCENT)
+            thumbTintList = ColorStateList.valueOf(C.ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(C.DARK_LINE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, user: Boolean) { if (user) timeLabel.text = timeText(p) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { showFrame(seek.progress) }
+            })
         }
-        seekRow.setPadding(pad, 0, pad, 0)
+        timeLabel = ui.text("00:00.0 / 00:00.0", 12, C.DARK_MUTED).apply { fontFeatureSettings = "tnum" }
+        val seekRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(seek, lp(0, WC, 1f))
+            addView(timeLabel, lp(WC, WC))
+            setPadding(0, ui.px(8), p, ui.px(2))
+        }
+        val nav = ui.row(
+            ui.button("−1초", Kind.DARK, small = true) { step(-secondFrames()) },
+            ui.button("◀", Kind.DARK, small = true) { step(-1) },
+            ui.button("▶", Kind.DARK, small = true) { step(1) },
+            ui.button("+1초", Kind.DARK, small = true) { step(secondFrames()) },
+            gap = 6, weights = true,
+        ).apply { setPadding(p, ui.px(4), p, ui.px(12)) }
+        header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C.DARK) }
 
-        segLabel = label("구간 없음", 12f, MUTED)
-        val segRow = row(button("[ 시작") { mark(0) }, button("끝 ]") { mark(1) }, button("해제") { segment = arrayOfNulls(2); showSegment() },
-            button("구간 저장") { saveSegment() })
-        for (i in 0 until segRow.childCount) weighted(segRow.getChildAt(i))
-        val segBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(segRow); addView(segLabel) }
-        segBox.setPadding(pad, pad / 2, pad, 0)
+        // 주요 동작
+        scanButton = ui.button("번호판 식별", Kind.FILLED) { toggleScan() }
+        detailButton = ui.button("개별 상세 식별", Kind.TONAL) { startDetail() }
+        val actions = ui.row(scanButton, detailButton, weights = true)
 
-        radius = Spinner(this)
-        radius.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf(10, 30, 45, 60))
-        radius.setSelection(1)
-        val radiusRow = row(label("상세 식별 범위  앞뒤 각", 12f, MUTED), radius, label("프레임", 12f, MUTED))
-        radiusRow.setPadding(pad, 0, pad, 0)
+        // 구간·상세 범위: 평소에는 요약 한 줄, 누르면 펼친다
+        summary = ui.text("", 13, C.INK).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; fontFeatureSettings = "tnum" }
+        val toggle = ui.text("설정  ▾", 12.5, C.PRIMARY, MEDIUM)
+        val range = Segmented(ui, this, listOf("±10", "±30", "±45", "±60"), 1) { radiusValue = listOf(10, 30, 45, 60)[it]; showSegment() }
+        val segChips = ui.row(
+            ui.button("[ 시작", Kind.OUTLINED, small = true) { mark(0) },
+            ui.button("끝 ]", Kind.OUTLINED, small = true) { mark(1) },
+            ui.button("해제", Kind.OUTLINED, small = true) { segment = arrayOfNulls(2); showSegment() },
+            ui.button("저장", Kind.TONAL, small = true) { saveSegment() },
+            gap = 6, weights = true,
+        )
+        fun field(name: String, body: View) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ui.text(name, 13, C.INK, MEDIUM), lp(ui.px(64), WC))
+            addView(body, lp(0, WC, 1f))
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(field("구간", segChips), lp(MW, WC))
+            addView(field("상세 범위", range.view), lp(MW, WC, top = ui.px(10)))
+            addView(ui.text("구간을 정하면 번호판 식별과 구간 저장이 그 구간만 합니다. 상세 범위는 고른 번호판을 앞뒤로 추적할 프레임 수입니다.", 11.5, C.MUTED),
+                lp(MW, WC, top = ui.px(10)))
+            setPadding(ui.px(14), 0, ui.px(14), ui.px(14))
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(summary, lp(0, WC, 1f))
+            addView(toggle, lp(WC, WC, start = ui.px(8)))
+            setPadding(ui.px(14), ui.px(12), ui.px(14), ui.px(12))
+            isClickable = true
+            background = android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x140F172A), null, ui.shape(Color.WHITE, 16))
+            setOnClickListener {
+                val open = body.visibility != View.VISIBLE
+                body.visibility = if (open) View.VISIBLE else View.GONE
+                toggle.text = if (open) "접기  ▴" else "설정  ▾"
+            }
+        }
+        val options = ui.card(0).apply { addView(head, lp(MW, WC)); addView(body, lp(MW, WC)) }
 
-        status = label("", 13f, INK).apply { setPadding(pad, pad / 2, pad, pad / 2); maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
+        // 진행 상태
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(C.PRIMARY)
+            visibility = View.GONE
+        }
+        status = ui.text("", 13, C.ON_SOFT).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
+        val statusBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.shape(C.PRIMARY_SOFT, 12)
+            setPadding(ui.px(12), ui.px(9), ui.px(12), ui.px(9))
+            addView(progress, lp(MW, ui.px(4), bottom = ui.px(7)))
+            addView(status, lp(MW, WC))
+        }
 
-        listTab = button("스캔 목록") { showTab(0) }
-        resultTab = button("분석 결과") { showTab(1) }
-        val tabs = row(listTab, resultTab).apply { setPadding(pad, 0, pad, 0) }
-        list = ListView(this)
-        list.adapter = adapter
-        list.setOnItemClickListener { _, _, pos, _ -> chooseTrack(adapter.item(pos)) }
-        list.setOnItemLongClickListener { _, _, pos, _ -> chooseTrack(adapter.item(pos)); startDetail(); true }
-        resultScroll = ScrollView(this)
-        result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-        resultScroll.addView(result)
-        result.addView(label("번호판을 고르고 상세 식별을 하면 여기에 결과가 나옵니다.", 13f, MUTED))
+        // 스캔 목록 / 분석 결과
+        tabs = Segmented(ui, this, listOf("스캔 목록", "분석 결과"), 0) { showTab(it) }
+        rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        empty = ui.text("", 13, C.MUTED).apply {
+            gravity = Gravity.CENTER
+            setPadding(ui.px(24), ui.px(36), ui.px(24), ui.px(36))
+        }
+        listCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.shape(C.SURFACE, 16, C.OUTLINE)
+            clipToOutline = true
+            addView(rows, lp(MW, WC))
+            addView(empty, lp(MW, WC))
+        }
+        result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root = LinearLayout(this)
-        controls = listOf(title, bar1, bar2, frameView, seekRow, segBox, radiusRow, status, tabs, list, resultScroll)
+        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroller = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false; addView(content, ViewGroup.LayoutParams(MW, WC)) }
+        root = LinearLayout(this).apply { setBackgroundColor(C.BG) }
+        parts = Parts(appBar, tools, seekRow, nav, actions, options, statusBox)
         arrange()
-        // 안드로이드 15부터는 화면이 상태 표시줄·내비게이션 막대 밑까지 그려진다. 그만큼 안쪽으로 띄운다.
+        // 안드로이드 15부터는 화면이 상태 표시줄·내비게이션 막대 밑까지 그려진다. 위쪽은 어두운 머리가 덮고, 나머지는 안쪽으로 띄운다.
         if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            this.bars = intArrayOf(bars.left, bars.top, bars.right, bars.bottom)
+            applyTop()
             insets
         }
         setContentView(root)
+        setResult(null)
+        showSegment()
+        listChanged()
         showTab(0)
     }
 
-    /** 세로: 위아래로. 가로: 왼쪽 영상·조작, 오른쪽 목록·결과. */
+    /** 세로: 위 어두운 플레이어, 아래 조작·목록. 가로: 왼쪽 플레이어, 오른쪽 조작·목록. */
     private fun arrange() {
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        for (v in controls) (v.parent as? ViewGroup)?.removeView(v)
-        root.removeAllViews(); left.removeAllViews()
-        val (title, bar1, bar2, frame, seekRow, segBox, radiusRow, statusView, tabs, listView, scroll) = controls
-        val mw = ViewGroup.LayoutParams.MATCH_PARENT
-        val wc = ViewGroup.LayoutParams.WRAP_CONTENT
+        val all = listOf(parts.appBar, parts.tools, frameView, parts.seekRow, parts.nav, parts.actions, parts.options,
+            parts.statusBox, tabs.view, listCard, result, header, scroller)
+        for (v in all) if (v !== content) (v.parent as? ViewGroup)?.removeView(v)
+        val gap = ui.px(10)
+        header.addView(parts.appBar, lp(MW, WC))
+        header.addView(parts.tools, lp(MW, WC))
+        if (landscape) header.addView(frameView, lp(MW, 0, 1f))
+        else header.addView(frameView, lp(MW, (resources.displayMetrics.widthPixels * 9 / 16f).roundToInt()))
+        header.addView(parts.seekRow, lp(MW, WC))
+        header.addView(parts.nav, lp(MW, WC))
+        content.addView(parts.actions, lp(MW, WC))
+        content.addView(parts.options, lp(MW, WC, top = gap))
+        content.addView(parts.statusBox, lp(MW, WC, top = gap))
+        content.addView(tabs.view, lp(MW, WC, top = gap))
+        content.addView(listCard, lp(MW, WC, top = ui.px(8), bottom = ui.px(16)))
+        content.addView(result, lp(MW, WC, top = ui.px(8)))
         if (landscape) {
             root.orientation = LinearLayout.HORIZONTAL
-            left.addView(bar1, LinearLayout.LayoutParams(mw, wc))
-            left.addView(frame, LinearLayout.LayoutParams(mw, 0, 1f))
-            for (v in listOf(seekRow, statusView)) left.addView(v, LinearLayout.LayoutParams(mw, wc))
-            root.addView(left, LinearLayout.LayoutParams(0, mw, 1.6f))
-            val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            for (v in listOf(title, bar2, radiusRow, segBox, tabs)) right.addView(v, LinearLayout.LayoutParams(mw, wc))
-            right.addView(listView, LinearLayout.LayoutParams(mw, 0, 1f))
-            right.addView(scroll, LinearLayout.LayoutParams(mw, 0, 1f))
-            root.addView(right, LinearLayout.LayoutParams(0, mw, 1f))
+            root.addView(header, lp(0, MW, 1.5f))
+            root.addView(scroller, lp(0, MW, 1f))
         } else {
             root.orientation = LinearLayout.VERTICAL
-            val w = resources.displayMetrics.widthPixels
-            for (v in listOf(title, bar1, bar2)) root.addView(v, LinearLayout.LayoutParams(mw, wc))
-            root.addView(frame, LinearLayout.LayoutParams(mw, (w * 9 / 16f).roundToInt() + (8 * dp).toInt()).apply { topMargin = (6 * dp).toInt() })
-            for (v in listOf(seekRow, segBox, radiusRow, statusView, tabs)) root.addView(v, LinearLayout.LayoutParams(mw, wc))
-            root.addView(listView, LinearLayout.LayoutParams(mw, 0, 1f))
-            root.addView(scroll, LinearLayout.LayoutParams(mw, 0, 1f))
+            root.addView(header, lp(MW, WC))
+            root.addView(scroller, lp(MW, 0, 1f))
         }
-        showTab(if (resultScroll.visibility == View.VISIBLE) 1 else 0)
+        applyTop()
+        showTab(tabs.index)
     }
 
-    private operator fun <T> List<T>.component6() = this[5]
-    private operator fun <T> List<T>.component7() = this[6]
-    private operator fun <T> List<T>.component8() = this[7]
-    private operator fun <T> List<T>.component9() = this[8]
-    private operator fun <T> List<T>.component10() = this[9]
-    private operator fun <T> List<T>.component11() = this[10]
+    /** 시스템 막대 자리: 어두운 플레이어가 위(가로면 왼쪽)를 덮고, 밝은 쪽은 그만큼 안쪽으로 */
+    private fun applyTop() {
+        val (l, t, r, b) = bars.toList()
+        val p = ui.px(12)
+        content.setPadding(p, p, p, 0)
+        if (root.orientation == LinearLayout.HORIZONTAL) {
+            header.setPadding(l, t, 0, b)
+            scroller.setPadding(0, t, r, b)
+        } else {
+            header.setPadding(l, t, r, 0)
+            scroller.setPadding(l, 0, r, b)
+        }
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -351,16 +444,46 @@ class MainActivity : Activity() {
     }
 
     private fun showTab(which: Int) {
-        if (!::list.isInitialized) return
-        list.visibility = if (which == 0) View.VISIBLE else View.GONE
-        resultScroll.visibility = if (which == 1) View.VISIBLE else View.GONE
-        for ((k, b) in listOf(listTab, resultTab).withIndex()) {
-            (b.background as GradientDrawable).setColor(if (k == which) 0xFFE6F4F1.toInt() else Color.WHITE)
+        if (!::rows.isInitialized) return
+        val changed = tabs.index != which
+        tabs.select(which)
+        listCard.visibility = if (which == 0) View.VISIBLE else View.GONE
+        result.visibility = if (which == 1) View.VISIBLE else View.GONE
+        // 결과로 넘어가면 탭이 위에 오도록 올려서 결과를 넓게 본다
+        if (which == 1 && changed) scroller.post { scroller.smoothScrollTo(0, max(0, tabs.view.top - ui.px(8))) }
+    }
+
+    /** 목록 내용이 바뀌면: 목록, 탭의 개수, 빈 목록 안내 */
+    private fun listChanged() {
+        val c = channel
+        rows.removeAllViews()
+        val fps = c?.video?.fps ?: 30.0
+        for ((k, t) in (c?.tracks ?: emptyList()).withIndex()) {
+            val h = RowHolder()
+            bindRow(h, t, fps)
+            h.view.setOnClickListener { chooseTrack(t) }
+            h.view.setOnLongClickListener { chooseTrack(t); startDetail(); true }
+            if (k > 0) rows.addView(View(this).apply { setBackgroundColor(C.OUTLINE) }, lp(MW, 1))
+            rows.addView(h.view, lp(MW, WC))
+        }
+        empty.visibility = if (rows.childCount == 0) View.VISIBLE else View.GONE
+        val n = c?.tracks?.size
+        tabs.label(0, if (n != null) "스캔 목록  $n" else "스캔 목록")
+        empty.text = when {
+            c == null -> "영상을 열고 '번호판 식별'을 누르면\n찾은 번호판이 여기에 나옵니다."
+            c.scanning.get() && c.tracks == null -> "번호판을 찾는 중…"
+            c.tracks?.isEmpty() == true -> "찾은 번호판이 없습니다."
+            else -> "'번호판 식별'을 누르면\n찾은 번호판이 여기에 나옵니다."
         }
     }
 
+    private fun updateBusy() {
+        progress.visibility = if (running.get() > 0) View.VISIBLE else View.GONE
+    }
+
     private fun enable(on: Boolean) {
-        for (v in listOf(scanButton, detailButton, seek, channelSpinner)) v.isEnabled = on
+        for (v in listOf(scanButton, detailButton, seek)) v.on(on)
+        channelSpinner.on(on && channels.size > 1)
     }
 
     // ---------------- 영상 ----------------
@@ -410,9 +533,9 @@ class MainActivity : Activity() {
                     shown = null
                     segment = arrayOfNulls(2)
                     frameView.box = null
-                    channelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, channels.map { it.video.label })
+                    channelSpinner.adapter = channelAdapter(channels.map { it.video.label })
                     enable(true)
-                    channelSpinner.isEnabled = channels.size > 1
+                    channelSpinner.on(channels.size > 1)
                     setResult(null)
                     showSegment()
                     loadChannel(0)
@@ -428,7 +551,7 @@ class MainActivity : Activity() {
         current = k
         val c = channel ?: return
         seek.max = max(0, c.video.frameCount - 1)
-        adapter.notifyDataSetChanged()
+        listChanged()
         updateScanButton()
         showFrame(frame.coerceIn(0, max(0, c.video.frameCount - 1)))
         val m = c.manual
@@ -532,7 +655,7 @@ class MainActivity : Activity() {
                             selected = null
                             frameView.box = b
                             frameView.boxText = ""
-                            status.text = "자동 선택 영역을 확인한 뒤 개별 번호판 상세 식별을 누르세요."
+                            status.text = "자동 선택 영역을 확인한 뒤 개별 상세 식별을 누르세요."
                             refreshMarks()
                         }
                     }
@@ -574,7 +697,7 @@ class MainActivity : Activity() {
         val a = t.analysis
         frameView.boxText = a?.candidate ?: ""
         refreshMarks()
-        adapter.notifyDataSetChanged()
+        listChanged()
         if (a != null) {
             setResult(a)
             status.text = "${clock(t.first / (channel?.video?.fps ?: 30.0))} 번호판 · 분석 결과 탭에서 근거를 확인하세요."
@@ -582,7 +705,7 @@ class MainActivity : Activity() {
             status.text = when (t.state) {
                 "분석 중" -> "이 번호판을 상세 분석하는 중입니다."
                 "실패" -> "상세 분석 실패: ${t.error}"
-                else -> "예비 판독 ${t.label} · 아직 상세 분석 전입니다. 개별 번호판 상세 식별로 바로 분석할 수 있습니다."
+                else -> "예비 판독 ${t.label} · 아직 상세 분석 전입니다. 개별 상세 식별로 바로 분석할 수 있습니다."
             }
         }
     }
@@ -591,7 +714,9 @@ class MainActivity : Activity() {
 
     private fun updateScanButton() {
         val c = channel
-        scanButton.text = if (c?.scanning?.get() == true) "식별 중지" else "번호판 식별"
+        val busy = c?.scanning?.get() == true
+        scanButton.text = if (busy) "■  식별 중지" else "번호판 식별"
+        ui.style(scanButton, if (busy) Kind.STOP else Kind.FILLED)
     }
 
     private fun toggleScan() {
@@ -603,7 +728,7 @@ class MainActivity : Activity() {
             return
         }
         if (channels.any { it.scanning.get() }) { toast("다른 채널을 식별하는 중입니다. 끝나거나 중지한 뒤 하세요."); return }
-        val n = (radius.selectedItem as Int)
+        val n = radiusValue
         val fps = c.video.fps
         val first = segment[0] ?: 0
         val last = segment[1]
@@ -613,7 +738,7 @@ class MainActivity : Activity() {
         c.tracks = null
         c.scanNote = ""
         updateScanButton()
-        adapter.notifyDataSetChanged()
+        listChanged()
         refreshMarks()
         val started = System.currentTimeMillis()
         fun say(msg: String) { notice("${c.video.label} · $msg"); main.post { if (channel === c) status.text = msg } }
@@ -621,11 +746,11 @@ class MainActivity : Activity() {
         workers.execute {
             try {
                 val found = scan(e, c.video, progress = { say(it) }, stop = { stop.get() }, workers = 2, first = first, last = last)
-                main.post { c.tracks = found; if (channel === c) { adapter.notifyDataSetChanged(); refreshMarks() } }
+                main.post { c.tracks = found; if (channel === c) { listChanged(); refreshMarks() } }
                 for ((k, t) in found.withIndex()) {
                     if (stop.get()) break
                     t.state = "분석 중"
-                    main.post { if (channel === c) adapter.notifyDataSetChanged() }
+                    main.post { if (channel === c) listChanged() }
                     try {
                         t.analysis = analyze(e, c.video, t.best, t.box, n, { say("상세 분석 ${k + 1}/${found.size}  ·  $it") }, { stop.get() })
                         t.state = "완료"
@@ -635,7 +760,7 @@ class MainActivity : Activity() {
                     } catch (x: Throwable) {
                         t.state = "실패"; t.error = x.message
                     }
-                    main.post { if (channel === c) { adapter.notifyDataSetChanged(); refreshMarks(); if (selected === t) showTrack(t) } }
+                    main.post { if (channel === c) { listChanged(); refreshMarks(); if (selected === t) showTrack(t) } }
                 }
                 found.filter { it.state == "대기" || it.state == "분석 중" }.forEach { it.state = "중지" }
                 val sec = (System.currentTimeMillis() - started) / 1000
@@ -649,7 +774,7 @@ class MainActivity : Activity() {
                 c.scanning.set(false)
                 jobFinished()
                 main.post {
-                    if (channel === c) { status.text = c.scanNote; updateScanButton(); adapter.notifyDataSetChanged(); refreshMarks() }
+                    if (channel === c) { status.text = c.scanNote; updateScanButton(); listChanged(); refreshMarks() }
                     else toast("${c.video.label}: ${c.scanNote}")
                 }
             }
@@ -664,10 +789,10 @@ class MainActivity : Activity() {
         val b = frameView.box
         if (b == null) { toast("번호판을 누르거나, 길게 누른 채 끌어서 영역을 지정하세요."); return }
         if (!manualBusy.compareAndSet(false, true)) { toast("상세 식별 중입니다."); return }
-        val n = radius.selectedItem as Int
+        val n = radiusValue
         val frame = index
         val t = selected
-        detailButton.isEnabled = false
+        detailButton.on(false)
         status.text = "상세 식별 시작…"
         jobStarted("개별 번호판 상세 식별")
         workers.execute {
@@ -679,7 +804,7 @@ class MainActivity : Activity() {
                     if (channel === c) {
                         setResult(a)
                         frameView.boxText = a.candidate
-                        adapter.notifyDataSetChanged()
+                        listChanged()
                         refreshMarks()
                         showTab(1)
                         status.text = "추적 ${a.frames.size}장  |  ? 미확인 글자 · … 앞자리 수 미확인  |  여러 장을 조합한 추정입니다. 원본과 대조하세요."
@@ -690,7 +815,7 @@ class MainActivity : Activity() {
             } finally {
                 manualBusy.set(false)
                 jobFinished()
-                main.post { detailButton.isEnabled = true }
+                main.post { detailButton.on(true) }
             }
         }
     }
@@ -701,24 +826,88 @@ class MainActivity : Activity() {
         shown = a
         result.removeAllViews()
         if (a == null) {
-            result.addView(label("번호판을 고르고 상세 식별을 하면 여기에 결과가 나옵니다.", 13f, MUTED))
+            result.addView(ui.card(20).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(ui.plate("12가 3456", 18, final = false))
+                addView(ui.text("번호판을 고르고 상세 식별을 하면\n판독 결과와 자리별 근거가 여기에 나옵니다.", 13, C.MUTED).apply { gravity = Gravity.CENTER },
+                    lp(WC, WC, top = ui.px(12)))
+            }, lp(MW, WC))
             return
         }
-        result.addView(label(a.candidate, 30f, TEAL).apply { setTypeface(Typeface.MONOSPACE, Typeface.BOLD) })
-        val text = StringBuilder()
-        text.append(Report.agreementNote(a))
-        text.append("기존 OCR   ${a.ocrCandidate}\n")
-        text.append("검사 ${a.frames.count { it.read != null }}장 · 추적 ${a.frames.size}장 · 정렬 합성 ${a.study.selected.size}장\n")
-        text.append(Report.warning(a))
-        text.append(Report.assistNote(a))
-        result.addView(label(text.toString(), 13f, INK))
-        result.addView(label("기준 프레임 #${a.reference}", 12f, MUTED).apply { setPadding(0, (8 * dp).toInt(), 0, 0) })
-        result.addView(image(a.referenceCrop))
-        result.addView(label("정렬 합성(보기용)", 12f, MUTED).apply { setPadding(0, (8 * dp).toInt(), 0, 0) })
-        result.addView(image(a.study.average))
-        result.addView(label("자리별 근거", 13f, INK).apply { setTypeface(typeface, Typeface.BOLD); setPadding(0, (10 * dp).toInt(), 0, 0) })
-        result.addView(label(Report.slotTable(a), 12f, INK).apply { typeface = Typeface.MONOSPACE })
-        result.addView(label("검출 점수와 일치율은 정답 확률이 아닙니다. 원본 영상과 대조하세요.", 12f, MUTED).apply { setPadding(0, (8 * dp).toInt(), 0, 0) })
+        val g = a.agreement
+        fun pct(r: Double) = (r * 100).roundToInt()
+
+        // 1. 요약: 번호, 일치율, 자리별 일치율, 판독 정보
+        val head = ui.card(16)
+        head.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ui.plate(a.candidate, 24), lp(WC, WC))
+            addView(ui.spacer(), lp(0, 1, 1f))
+            if (g != null) addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+                addView(ui.text("일치율", 11.5, C.MUTED))
+                addView(ui.text("${pct(g.rate)}%", 24, C.PRIMARY, BOLD).apply { fontFeatureSettings = "tnum" })
+            }, lp(WC, WC))
+        }, lp(MW, WC))
+        if (g != null) {
+            head.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = ui.shape(C.OUTLINE, 3)
+                addView(View(this@MainActivity).apply { background = ui.shape(C.PRIMARY, 3) }, lp(0, MW, g.rate.toFloat()))
+                addView(View(this@MainActivity), lp(0, MW, (1 - g.rate).toFloat().coerceAtLeast(0f)))
+            }, lp(MW, ui.px(6), top = ui.px(12)))
+            head.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for ((k, s) in g.slots.withIndex()) addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    val known = s.char != '?'
+                    background = ui.shape(if (known) ColorUtils.withAlpha(C.PRIMARY, .07 + .28 * s.rate) else C.BG, 8)
+                    setPadding(0, ui.px(6), 0, ui.px(6))
+                    addView(ui.text(s.char.toString(), 17, if (known) C.INK else C.SUBTLE, BOLD).apply { gravity = Gravity.CENTER })
+                    addView(ui.text("${pct(s.rate)}", 11, C.MUTED).apply { gravity = Gravity.CENTER; fontFeatureSettings = "tnum" })
+                }, lp(0, WC, 1f, start = if (k > 0) ui.px(4) else 0))
+            }, lp(MW, WC, top = ui.px(10)))
+            head.addView(ui.text("자리별 일치율(%) · 프레임별 판독이 최종 글자와 같은 비율", 11, C.SUBTLE), lp(MW, WC, top = ui.px(6)))
+        }
+        head.addView(View(this).apply { setBackgroundColor(C.OUTLINE) }, lp(MW, 1, top = ui.px(14), bottom = ui.px(10)))
+        fun info(key: String, value: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(ui.text(key, 12.5, C.MUTED), lp(ui.px(72), WC))
+            addView(ui.text(value, 13.5, C.INK), lp(0, WC, 1f))
+            setPadding(0, ui.px(3), 0, ui.px(3))
+        }
+        head.addView(info("기존 OCR", a.ocrCandidate))
+        head.addView(info("프레임", "검사 ${a.frames.count { it.read != null }} · 추적 ${a.frames.size} · 정렬 합성 ${a.study.selected.size}"))
+        Report.assistNote(a).trim().removePrefix("보조 모델").trim().takeIf { it.isNotEmpty() }?.let { head.addView(info("보조 모델", it)) }
+        val warning = Report.warning(a)
+        val conflict = warning.startsWith("모델 불일치")
+        head.addView(ui.text(warning, 12.5, if (conflict) C.WARN else C.MUTED).apply {
+            background = ui.shape(if (conflict) C.WARN_SOFT else C.BG, 10)
+            setPadding(ui.px(10), ui.px(8), ui.px(10), ui.px(8))
+        }, lp(MW, WC, top = ui.px(10)))
+        result.addView(head, lp(MW, WC))
+
+        // 2. 영상 근거
+        val images = ui.card(14)
+        images.addView(ui.text("기준 프레임  #${a.reference}", 12.5, C.MUTED, MEDIUM))
+        images.addView(image(a.referenceCrop), lp(MW, WC, top = ui.px(6)))
+        images.addView(ui.text("정렬 합성 (보기용)", 12.5, C.MUTED, MEDIUM), lp(MW, WC, top = ui.px(12)))
+        images.addView(image(a.study.average), lp(MW, WC, top = ui.px(6)))
+        result.addView(images, lp(MW, WC, top = ui.px(10)))
+
+        // 3. 자리별 근거 표(가로로 밀어 볼 수 있게)
+        val table = ui.card(14)
+        table.addView(ui.text("자리별 근거", 14, C.INK, MEDIUM))
+        table.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(ui.text(Report.slotTable(a), 12, C.INK).apply { typeface = Typeface.MONOSPACE; setLineSpacing(0f, 1.3f) })
+        }, lp(MW, WC, top = ui.px(8)))
+        result.addView(table, lp(MW, WC, top = ui.px(10)))
+        result.addView(ui.text("검출 점수와 일치율은 정답 확률이 아닙니다. 원본 영상과 대조하세요.", 12, C.MUTED),
+            lp(MW, WC, top = ui.px(10), bottom = ui.px(16)))
     }
 
     private fun image(m: Mat): ImageView {
@@ -727,8 +916,9 @@ class MainActivity : Activity() {
         return ImageView(this).apply {
             setImageBitmap(bmp)
             adjustViewBounds = true
-            scaleType = ImageView.ScaleType.FIT_START
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = ui.shape(C.DARK, 10)
+            clipToOutline = true
         }
     }
 
@@ -745,8 +935,8 @@ class MainActivity : Activity() {
     private fun showSegment() {
         val fps = channel?.video?.fps ?: 30.0
         val (a, b) = segment
-        segLabel.text = if (a == null && b == null) "구간 없음 · 구간을 정하면 번호판 식별도 그 구간만 합니다." else
-            "구간  ${a?.let { clock(it / fps) } ?: "처음"} ~ ${b?.let { clock(it / fps) } ?: "끝"}"
+        val seg = if (a == null && b == null) "전체 영상" else "${a?.let { clock(it / fps) } ?: "처음"} ~ ${b?.let { clock(it / fps) } ?: "끝"}"
+        summary.text = "구간  $seg   ·   상세 범위  ±$radiusValue"
     }
 
     private fun saveSegment() {
@@ -787,35 +977,45 @@ class MainActivity : Activity() {
 
     // ---------------- 스캔 목록 ----------------
 
-    private inner class TrackAdapter : BaseAdapter() {
-        fun items() = channel?.tracks ?: emptyList()
-        fun item(i: Int) = items()[i]
-        override fun getCount() = items().size
-        override fun getItem(i: Int) = item(i)
-        override fun getItemId(i: Int) = i.toLong()
-        override fun getView(i: Int, convert: View?, parent: ViewGroup?): View {
-            val t = item(i)
-            val v = (convert as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding((8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
-                for (w in listOf(1.1f, 1.6f, .8f, 1f)) addView(TextView(this@MainActivity).apply { textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w))
-            }
-            val fps = channel?.video?.fps ?: 30.0
-            val a = t.analysis
-            val cells = listOf(clock(t.first / fps), a?.candidate ?: t.label, a?.agreement?.let { "${(it.rate * 100).roundToInt()}%" } ?: "", t.state)
-            for (k in 0 until 4) (v.getChildAt(k) as TextView).apply {
-                text = cells[k]
-                setTextColor(if (a == null && k < 3) 0xFF8797A6.toInt() else INK)
-                typeface = if (k == 1) Typeface.MONOSPACE else Typeface.DEFAULT
-            }
-            v.setBackgroundColor(if (t === selected) 0xFFE6F4F1.toInt() else Color.TRANSPARENT)
-            return v
+    private inner class RowHolder {
+        val time = ui.text("", 12.5, C.MUTED).apply { fontFeatureSettings = "tnum" }
+        val plate = ui.plate("", 16)
+        val badge = ui.text("", 12.5, C.ON_SOFT, MEDIUM).apply { setPadding(ui.px(9), ui.px(4), ui.px(9), ui.px(4)) }
+        val view = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.px(14), ui.px(11), ui.px(14), ui.px(11))
+            addView(time, lp(ui.px(60), WC))
+            addView(plate, lp(WC, WC))
+            addView(ui.spacer(), lp(0, 1, 1f))
+            addView(badge, lp(WC, WC))
+            isClickable = true
         }
     }
 
+    private fun bindRow(h: RowHolder, t: PlateTrack, fps: Double) {
+        val a = t.analysis
+        h.time.text = clock(t.first / fps)
+        h.plate.text = a?.candidate ?: t.label
+        ui.stylePlate(h.plate, final = a != null)
+        val (text, fg, bg) = when {
+            a?.agreement != null -> Triple("일치 ${(a.agreement!!.rate * 100).roundToInt()}%", C.ON_SOFT, C.PRIMARY_SOFT)
+            a != null -> Triple("완료", C.ON_SOFT, C.PRIMARY_SOFT)
+            t.state == "분석 중" -> Triple("분석 중…", C.PRIMARY, 0)
+            t.state == "실패" -> Triple("실패", C.DANGER, 0xFFFEE2E2.toInt())
+            else -> Triple(t.state, C.SUBTLE, 0)
+        }
+        h.badge.text = text
+        h.badge.setTextColor(fg)
+        h.badge.background = if (bg != 0) ui.shape(bg, 10) else null
+        val ripple = android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x140F172A),
+            if (t === selected) ColorDrawable(0xFFF0FAF8.toInt()) else null, ColorDrawable(Color.WHITE))
+        h.view.background = ripple
+    }
+
     companion object {
-        const val SCAN_HELP = "번호판 식별: 영상 전체에서 번호판을 찾고 찾은 번호판마다 상세 분석까지 합니다. " +
-            "개별 번호판 상세 식별: 고른 번호판 하나를 앞뒤 프레임까지 추적해 정밀 판독합니다."
+        const val SCAN_HELP = "번호판 식별: 영상 전체에서 번호판을 찾아 상세 분석까지 합니다. " +
+            "개별 상세 식별: 영상 속 번호판을 눌러 고른 뒤 그 번호판만 정밀 판독합니다."
     }
 }
 
